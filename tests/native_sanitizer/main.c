@@ -30,13 +30,7 @@ static void wait_job(hs_job *job) {
 int main(int argc,char **argv) {
   assert(argc==4);
   setvbuf(stdout,NULL,_IONBF,0);
-  hs_fd reader,writer;
-#ifdef _WIN32
-  assert(CreatePipe(&reader,&writer,NULL,65536));
-#else
-  int pipefds[2];assert(pipe(pipefds)==0);reader=pipefds[0];writer=pipefds[1];
-#endif
-  hs_pool *pool=hs_io_pool_new(4,8,writer,1048576,1048576,0);assert(pool);
+  hs_pool *pool=hs_io_pool_new(4,8,1048576,1048576,0);assert(pool);
   hs_job *open=hs_io_submit(pool,0,NULL,argv[1],0,0,0);wait_job(open);assert(open->code==0);
   hs_file *root=hs_io_take_file(open);hs_io_job_free(open);
   open=hs_io_submit(pool,0,root,"hello.txt",0,0,0);wait_job(open);assert(open->code==0);
@@ -71,11 +65,6 @@ int main(int argc,char **argv) {
   }
   assert(accepted && cancelled && allocations);
   hs_io_file_free(file);hs_io_file_free(root);hs_io_pool_free(pool);
-#ifdef _WIN32
-  CloseHandle(reader);CloseHandle(writer);
-#else
-  close(reader);close(writer);
-#endif
   printf("seed=%08x rounds=%u accepted=%u rejected=%u cancelled=%u io_errors=%u; drained\n",initial_seed,rounds,accepted,rejected,cancelled,failed);
   return 0;
 }

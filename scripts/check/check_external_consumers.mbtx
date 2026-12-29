@@ -52,7 +52,7 @@ async fn main {
       for
         lib in [
           "crypt32", "secur32", "iphlpapi", "ws2_32", "mswsock", "userenv", "advapi32",
-          "synchronization", "dbghelp", "bcrypt", "shell32", "pathcch",
+          "synchronization", "dbghelp", "bcrypt", "shell32", "pathcch", "ntdll",
         ] {
         args.append(["-l", lib])
       }

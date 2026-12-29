@@ -188,7 +188,7 @@ int main(void) {
   ```
 - **Windows (MSVC)**:
   ```cmd
-  cl.exe /DHS_STATIC /Iinclude main.c /link /LIBPATH:lib hs_thin_static.lib kernel32.lib libcmt.lib crypt32.lib secur32.lib iphlpapi.lib ws2_32.lib mswsock.lib userenv.lib advapi32.lib synchronization.lib dbghelp.lib bcrypt.lib shell32.lib /NODEFAULTLIB:msvcrt.lib /OUT:server_demo_static.exe
+  cl.exe /DHS_STATIC /Iinclude main.c /link /LIBPATH:lib hs_thin_static.lib kernel32.lib libcmt.lib crypt32.lib secur32.lib iphlpapi.lib ws2_32.lib mswsock.lib userenv.lib advapi32.lib synchronization.lib dbghelp.lib bcrypt.lib shell32.lib pathcch.lib ntdll.lib /NODEFAULTLIB:msvcrt.lib /OUT:server_demo_static.exe
   ```
 
 ---
@@ -566,7 +566,7 @@ Bun/Deno 不在本轮验收范围；其 Node-API 或 FFI 兼容性需另行验�
 |---|---|---|
 | **Linux (glibc / musl)** | `libpthread`, `libm`, `libdl` | `-lpthread -lm -ldl` |
 | **macOS (Darwin)** | `libpthread`, `libm` | `-lpthread -lm` |
-| **Windows (MSVC)** | `kernel32.lib`, `libcmt.lib`, `ws2_32.lib`, `crypt32.lib`, `secur32.lib`, `iphlpapi.lib`, `mswsock.lib`, `userenv.lib`, `advapi32.lib`, `synchronization.lib`, `dbghelp.lib`, `bcrypt.lib`, `shell32.lib` | `/NODEFAULTLIB:msvcrt.lib`（与 MT CRT 保持一致） |
+| **Windows (MSVC)** | `kernel32.lib`, `libcmt.lib`, `ws2_32.lib`, `crypt32.lib`, `secur32.lib`, `iphlpapi.lib`, `mswsock.lib`, `userenv.lib`, `advapi32.lib`, `synchronization.lib`, `dbghelp.lib`, `bcrypt.lib`, `shell32.lib`, `pathcch.lib`, `ntdll.lib` | `/NODEFAULTLIB:msvcrt.lib`（与 MT CRT 保持一致） |
 
 ---
 

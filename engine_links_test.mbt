@@ -35,7 +35,10 @@ async test "N-20 batch directory listing validates symlinks against root and ski
   @fs.write_text(root + "/sub/real.txt", "real")
   @fs.write_text(dir + "/outside/secret.txt", "secret")
   @fs.symlink(target=@fs.realpath(root + "/sub/real.txt"), root + "/good_link")
-  @fs.symlink(target=root + "/does-not-exist", root + "/dangling_link")
+  @fs.symlink(
+    target=@fs.realpath(root) + "/does-not-exist",
+    root + "/dangling_link",
+  )
   let base_cfg : @core.Config = {
     ..@core.Config::default(root),
     auto_index: false,

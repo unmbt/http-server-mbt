@@ -1,13 +1,13 @@
 import {
   "unmbt/http-server-mbt/core",
   "unmbt/http-server-mbt/internal/request_headers",
-  "moonbitlang/async/io",
+  "moonbitlang/core/async/io",
   "moonbitlang/core/string",
   "moonbitlang/core/encoding/utf8",
 }
 
 import {
-  "moonbitlang/async",
+  "moonbitlang/core/async",
 } for "test"
 
 options(

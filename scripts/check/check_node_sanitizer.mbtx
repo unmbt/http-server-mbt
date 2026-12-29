@@ -1,8 +1,8 @@
 ----
 import {
-  "moonbitlang/async@0.22.7",
-  "moonbitlang/async@0.22.7/fs",
-  "moonbitlang/async@0.22.7/shell",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
   "moonbitlang/core/env",
 }
 ----
@@ -20,28 +20,43 @@ async fn main {
   if !@fs.exists("target/sanitizer") {
     @fs.mkdir("target/sanitizer", recursive=true)
   }
-  @shell.Cmd(
-    "moon",
-    ["run", "scripts/build/build_node.mbtx"],
-    env=Map([("HS_NODE_ASAN", "1")]),
-  ).run()
-  let result = @shell.Cmd("node", [
-    "--test", "tests/consumers/node/async.test.cjs",
-  ]).output(timeout_ms=120000)
-  let version = @shell.Cmd("node", ["--version"])
-    .output()
-    .stdout()
-    .trim()
-    .to_owned()
-  @fs.write_file(
+  ignore(
+    @process.run(
+      "moon",
+      ["run", "scripts/build/build_node.mbtx"],
+      extra_env=Map([("HS_NODE_ASAN", "1")]),
+      accepted_exit_code=code => code == 0,
+    ),
+  )
+  let result = @async.with_timeout(120000, () => {
+    @process.run(
+      "node",
+      ["--test", "tests/consumers/node/async.test.cjs"],
+      stdout=Collect,
+      stderr=Collect,
+    )
+  })
+  let version = @process.run(
+    "node",
+    ["--version"],
+    stdout=Collect,
+    stderr=Collect,
+  )
+  .stdout_text()
+  .trim()
+  .to_owned()
+  @fs.write_text(
     "target/sanitizer/node-" + version + ".log",
-    result.stdout() + result.stderr(),
+    result.stdout_text() + result.stderr_text(),
   )
   // Never leave an instrumented binary in the candidate packaging directory.
-  @shell.Cmd(
-    "moon",
-    ["run", "scripts/build/build_node.mbtx"],
-    env=Map([("HS_NODE_ASAN", "0")]),
-  ).run()
-  result.check()
+  ignore(
+    @process.run(
+      "moon",
+      ["run", "scripts/build/build_node.mbtx"],
+      extra_env=Map([("HS_NODE_ASAN", "0")]),
+      accepted_exit_code=code => code == 0,
+    ),
+  )
+  assert_eq(result.exit_code, 0)
 }

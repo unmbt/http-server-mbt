@@ -22,12 +22,15 @@ async test "N-12 embedded roots reject private CA and explicit roots replace tru
         secure,
       }
       @full.with_server_at(config, 0, async fn(proxy) {
-        let conn = @socket.Tcp::connect_to_host("localhost", port=proxy.port())
+        let conn = @socket.Tcp::connect_to_host(
+          "localhost",
+          port=proxy.port().to_uint16(),
+        )
         defer conn.close()
         conn.write(
-          "GET /hello.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+          b"GET /hello.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
         )
-        let head = conn.read_until("\r\n\r\n").unwrap()
+        let head = @utf8.decode_lossy(conn.read_until(b"\r\n\r\n").unwrap())
         assert_true(head.has_prefix("HTTP/1.1 \{expected} "))
         if expected == 200 {
           assert_eq(conn.read_exactly(14), b"hello moonbit\n")
@@ -53,12 +56,19 @@ async test "N-12 expired trusted certificate fails secure validation" {
       ca_file: Some("testdata/tls/expired_cert.pem"),
     }
     @full.with_server_at(config, 0, async fn(proxy) {
-      let conn = @socket.Tcp::connect_to_host("localhost", port=proxy.port())
+      let conn = @socket.Tcp::connect_to_host(
+        "localhost",
+        port=proxy.port().to_uint16(),
+      )
       defer conn.close()
       conn.write(
-        "GET /hello.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        b"GET /hello.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
       )
-      assert_true(conn.read_until("\r\n").unwrap().has_prefix("HTTP/1.1 502 "))
+      assert_true(
+        @utf8.decode_lossy(conn.read_until(b"\r\n").unwrap()).has_prefix(
+          "HTTP/1.1 502 ",
+        ),
+      )
     })
   })
 }

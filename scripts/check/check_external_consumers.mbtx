@@ -1,8 +1,7 @@
 ----
 import {
-  "moonbitlang/async@0.22.7",
-  "moonbitlang/async@0.22.7/fs",
-  "moonbitlang/async@0.22.7/shell",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/process",
   "moonbitlang/core/env",
 }
 ----
@@ -15,7 +14,9 @@ async fn main {
   let mac = if windows {
     false
   } else {
-    @shell.Cmd("uname", ["-s"]).output().stdout().trim() == "Darwin"
+    @process.run("uname", ["-s"], stdout=Collect, stderr=Collect)
+    .stdout_text()
+    .trim() == "Darwin"
   }
   let root = @env.current_dir().unwrap().replace_all(old="\\", new="/")
   let python = @env.get_env_var("PYTHON").unwrap_or(
@@ -61,29 +62,46 @@ async fn main {
         args.append(["-l", "dl"])
       }
     }
-    @shell.Cmd("rustc", args).run()
+    ignore(@process.run("rustc", args, accepted_exit_code=code => code == 0))
     if mac {
-      let imports = @shell.Cmd("otool", ["-L", binary]).output()
-      imports.check()
-      if imports.stdout().contains("libhs_" + variant + ".dylib") {
+      let imports = @process.run(
+        "otool",
+        ["-L", binary],
+        stdout=Collect,
+        stderr=Collect,
+        accepted_exit_code=code => code == 0,
+      )
+      if imports.stdout_text().contains("libhs_" + variant + ".dylib") {
         fail("Rust static consumer links a C ABI dylib")
       }
     }
-    @shell.Cmd(root + "/" + binary, [], cwd=root + "/target/cabi").run(
-      timeout_ms=30000,
-    )
+    @async.with_timeout(30000, () => {
+      ignore(
+        @process.run(
+          root + "/" + binary,
+          [],
+          cwd=root + "/target/cabi",
+          accepted_exit_code=code => code == 0,
+        ),
+      )
+    })
     let library = if windows {
       "hs_\{variant}.dll"
     } else {
       "libhs_\{variant}." + (if mac { "dylib" } else { "so" })
     }
-    @shell.Cmd(
-      python,
-      [
-        root + "/tests/consumers/python/main.py",
-        root + "/target/cabi/" + library,
-      ],
-      cwd=root + "/target/cabi",
-    ).run(timeout_ms=30000)
+    @async.with_timeout(30000, () => {
+      ignore(
+        @process.run(
+          python,
+          [
+            root + "/tests/consumers/python/main.py",
+            root + "/target/cabi/" + library,
+          ],
+          cwd=root + "/target/cabi",
+          accepted_exit_code=code => code == 0,
+        ),
+      )
+    })
   }
 }

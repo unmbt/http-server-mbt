@@ -1,7 +1,7 @@
 ----
 import {
-  "moonbitlang/async@0.22.7",
-  "moonbitlang/async@0.22.7/js_async",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/js_async",
   "moonbitlang/core/json",
   "moonbitlang/core/string",
 }
@@ -85,8 +85,8 @@ async fn parity(m : Value, root : String) -> Unit {
     ] {
     let wasm = create(m, options.stringify()).wait()
     let native = create(native, options.stringify()).wait()
-    defer close(wasm).wait()
-    defer close(native).wait()
+    defer @async.protect_from_cancel(() => close(wasm).wait())
+    defer @async.protect_from_cancel(() => close(native).wait())
     for
       req in [
         request("/hello.txt"),
@@ -391,7 +391,7 @@ async fn main {
   let large = large.to_string()
   write(fs, root + "/large.bin", large).wait()
   let e = create(m, ({ "root": root } : Json).stringify()).wait()
-  defer close(e).wait()
+  defer @async.protect_from_cancel(() => close(e).wait())
   let r = handle(e, request("/hello.txt")).wait()
   assert_eq(status(r), 200)
   assert_eq(header(r, "Content-Length"), "14")
@@ -544,12 +544,12 @@ async fn main {
     assert_eq(code(chunk(changed)).wait(), "HS_FILE_CHANGED")
   }
   drained(e)
-  let abort = @js_async.AbortController::new()
+  let abort = @js_async.AbortController()
   let abandoned = handle_signal(e, request("/large.bin"), abort.signal()).wait()
   abort.abort()
   assert_eq(code(chunk(abandoned)).wait(), "HS_CANCELLED")
   drained(e)
-  let never = @js_async.AbortController::new()
+  let never = @js_async.AbortController()
   never.abort()
   assert_eq(
     code(handle_signal(e, request("/large.bin"), never.signal())).wait(),
@@ -639,7 +639,7 @@ async fn main {
       bytes
     })
   })
-  let controller = @js_async.AbortController::new()
+  let controller = @js_async.AbortController()
   let submitted = code(
     handle_signal(planning, request("/hello.txt"), controller.signal()),
   )
@@ -685,7 +685,7 @@ async fn main {
     assert_eq(body(full), large[:4096].to_owned())
     assert_true(reads > 1)
     drained(replay)
-    let abort = @js_async.AbortController::new()
+    let abort = @js_async.AbortController()
     let partial = handle_signal(
       replay,
       request("/fragment.bin"),

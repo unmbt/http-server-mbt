@@ -12,12 +12,12 @@ async fn ch2_test_request(
   port : Int32,
   raw_req : String,
 ) -> (Int32, Map[String, String], Bytes) {
-  let addr = @socket.Addr::new(0x7F000001, port)
+  let addr = @socket.Addr(@socket.IpAddr::v4(0x7F000001U), port.to_uint16())
   let conn = @socket.Tcp::connect(addr)
   defer conn.close()
-  conn.write(raw_req)
-  let status_line = match conn.read_until("\r\n") {
-    Some(s) => s
+  conn.write(@utf8.encode(raw_req))
+  let status_line = match conn.read_until(b"\r\n") {
+    Some(s) => @utf8.decode_lossy(s)
     None => abort("ch2: no status line")
   }
   let parts = status_line.split(" ").to_array()
@@ -34,8 +34,8 @@ async fn ch2_test_request(
   }
   let headers : Map[String, String] = Map([])
   for ;; {
-    let line = match conn.read_until("\r\n") {
-      Some(s) => s
+    let line = match conn.read_until(b"\r\n") {
+      Some(s) => @utf8.decode_lossy(s)
       None => break
     }
     if line.length() == 0 {
@@ -86,7 +86,7 @@ async test "HTTP semantics: Negative offsets, lengths, non-existent files and in
     }
     let before_handles = handle_leak_baseline()
 
-    let addr = @socket.Addr::new(0x7F000001, port)
+    let addr = @socket.Addr(@socket.IpAddr::v4(0x7F000001U), port.to_uint16())
     let conn = @socket.Tcp::connect(addr)
     defer conn.close()
 
@@ -240,7 +240,7 @@ async test "HTTP semantics: HEAD body suppression across TransmitFile routes and
   let large_file = "testdata/public/ch2_head_large.dat"
   let large_size = 1500000 // 1.5MB
   let large_bytes = Bytes::makei(large_size, fn(i) { (i % 256).to_byte() })
-  @fs.write_file(large_file, large_bytes)
+  @fs.write_binary(large_file, large_bytes)
   defer (@fs.remove(large_file) catch { _ => () })
 
   @server.with_server_at(config, 0, async fn(server) {

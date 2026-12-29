@@ -44,8 +44,8 @@ fn m6_parse_int(s : StringView) -> Int32? {
 async fn m6_read_headers(conn : @socket.Tcp) -> Map[String, String] {
   let headers : Map[String, String] = Map([])
   for ;; {
-    let line = match conn.read_until("\r\n") {
-      Some(s) => s
+    let line = match conn.read_until(b"\r\n") {
+      Some(s) => @utf8.decode_lossy(s)
       None => break
     }
     if line.length() == 0 {
@@ -68,12 +68,12 @@ async fn m6_quick_request(
   port : Int32,
   raw_req : String,
 ) -> (Int32, Map[String, String], Bytes) {
-  let addr = @socket.Addr::new(0x7F000001, port)
+  let addr = @socket.Addr(@socket.IpAddr::v4(0x7F000001U), port.to_uint16())
   let conn = @socket.Tcp::connect(addr)
   defer conn.close()
-  conn.write(raw_req)
-  let status_line = match conn.read_until("\r\n") {
-    Some(s) => s
+  conn.write(@utf8.encode(raw_req))
+  let status_line = match conn.read_until(b"\r\n") {
+    Some(s) => @utf8.decode_lossy(s)
     None => abort("m6_quick_request: missing status line")
   }
   let status = m6_parse_status(status_line)
@@ -99,18 +99,18 @@ async test "protocol stress: Single-byte streaming short-writes and irregular he
   @server.with_server_at(config, 0, async fn(server) {
     defer server.stop()
     let port = server.port()
-    let addr = @socket.Addr::new(0x7F000001, port)
+    let addr = @socket.Addr(@socket.IpAddr::v4(0x7F000001U), port.to_uint16())
 
     // 1. Single-byte trickle: send request 1 byte at a time with pauses
     let conn1 = @socket.Tcp::connect(addr)
     defer conn1.close()
     let req1 = "GET /hello.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
     for i in 0..<req1.length() {
-      conn1.write(req1[i:i + 1].to_owned())
+      conn1.write(@utf8.encode(req1[i:i + 1].to_owned()))
       @async.pause()
     }
-    let status_line1 = match conn1.read_until("\r\n") {
-      Some(s) => s
+    let status_line1 = match conn1.read_until(b"\r\n") {
+      Some(s) => @utf8.decode_lossy(s)
       None => abort("m6: trickle 1 missing status line")
     }
     let status1 = m6_parse_status(status_line1)
@@ -128,11 +128,11 @@ async test "protocol stress: Single-byte streaming short-writes and irregular he
       "Agent: m6-frag\r\n", "Accept: */", "*\r\nConnect", "ion: close\r", "\n\r\n",
     ]
     for frag in fragments {
-      conn2.write(frag)
+      conn2.write(@utf8.encode(frag))
       @async.pause()
     }
-    let status_line2 = match conn2.read_until("\r\n") {
-      Some(s) => s
+    let status_line2 = match conn2.read_until(b"\r\n") {
+      Some(s) => @utf8.decode_lossy(s)
       None => abort("m6: fragmented missing status line")
     }
     let status2 = m6_parse_status(status_line2)
@@ -147,11 +147,11 @@ async test "protocol stress: Single-byte streaming short-writes and irregular he
     defer conn3.close()
     let req3 = "HEAD /hello.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
     for i in 0..<req3.length() {
-      conn3.write(req3[i:i + 1].to_owned())
+      conn3.write(@utf8.encode(req3[i:i + 1].to_owned()))
       @async.pause()
     }
-    let status_line3 = match conn3.read_until("\r\n") {
-      Some(s) => s
+    let status_line3 = match conn3.read_until(b"\r\n") {
+      Some(s) => @utf8.decode_lossy(s)
       None => abort("m6: head trickle missing status line")
     }
     let status3 = m6_parse_status(status_line3)
@@ -159,7 +159,7 @@ async test "protocol stress: Single-byte streaming short-writes and irregular he
     let headers3 = m6_read_headers(conn3)
     assert_eq(headers3.get("content-length"), Some("14"))
     // HEAD must send no body; verify EOF or immediate completion
-    let remaining = conn3.read_until("\r\n")
+    let remaining = conn3.read_until(b"\r\n")
     assert_true(remaining is None)
   })
 }
@@ -170,7 +170,7 @@ async test "protocol stress: Incomplete request header truncation and abrupt dis
   @server.with_server_at(config, 0, async fn(server) {
     defer server.stop()
     let port = server.port()
-    let addr = @socket.Addr::new(0x7F000001, port)
+    let addr = @socket.Addr(@socket.IpAddr::v4(0x7F000001U), port.to_uint16())
 
     // Warm up
     let (s0, _, _) = m6_quick_request(
@@ -187,7 +187,7 @@ async test "protocol stress: Incomplete request header truncation and abrupt dis
 
     for prefix in truncation_matrix {
       let conn = @socket.Tcp::connect(addr)
-      conn.write(prefix)
+      conn.write(@utf8.encode(prefix))
       conn.close()
       @async.pause()
     }
@@ -196,7 +196,7 @@ async test "protocol stress: Incomplete request header truncation and abrupt dis
     for i in 0..<40 {
       let conn = @socket.Tcp::connect(addr)
       let cut_idx = i * 7 % truncation_matrix.length()
-      conn.write(truncation_matrix[cut_idx])
+      conn.write(@utf8.encode(truncation_matrix[cut_idx]))
       conn.close()
       @async.pause()
     }
@@ -219,22 +219,22 @@ async test "protocol stress: Slowloris read delay and backpressure on zero-copy 
   let test_bytes = Bytes::makei(file_size, fn(i) {
     ((i * 37 + 11) % 256).to_byte()
   })
-  @fs.write_file(test_file, test_bytes)
+  @fs.write_binary(test_file, test_bytes)
   defer (@fs.remove(test_file) catch { _ => () })
 
   @server.with_server_at(config, 0, async fn(server) {
     defer server.stop()
     let port = server.port()
-    let addr = @socket.Addr::new(0x7F000001, port)
+    let addr = @socket.Addr(@socket.IpAddr::v4(0x7F000001U), port.to_uint16())
 
     // 1. Slowloris trickle consumer on TransmitFile: reads 1024 bytes per step with pauses
     let conn1 = @socket.Tcp::connect(addr)
     defer conn1.close()
     conn1.write(
-      "GET /m6_slowloris_1mb.dat HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+      b"GET /m6_slowloris_1mb.dat HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
     )
-    let status_line1 = match conn1.read_until("\r\n") {
-      Some(s) => s
+    let status_line1 = match conn1.read_until(b"\r\n") {
+      Some(s) => @utf8.decode_lossy(s)
       None => abort("m6: slowloris missing status line")
     }
     let status1 = m6_parse_status(status_line1)
@@ -262,9 +262,9 @@ async test "protocol stress: Slowloris read delay and backpressure on zero-copy 
     // 2. Abrupt mid-stream disconnect after receiving 64KB chunk of 1MB TransmitFile
     let conn2 = @socket.Tcp::connect(addr)
     conn2.write(
-      "GET /m6_slowloris_1mb.dat HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+      b"GET /m6_slowloris_1mb.dat HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
     )
-    let _ = conn2.read_until("\r\n\r\n")
+    let _ = conn2.read_until(b"\r\n\r\n")
     let _ = conn2.read_exactly(65536)
     // Abruptly close socket while subsequent 64KB TransmitFile chunk is pending in kernel Overlapped I/O
     conn2.close()
@@ -291,7 +291,10 @@ async test "protocol stress: High-concurrency burst connections with mixed traff
       // Launch 35 concurrent workers issuing varied request profiles
       for worker_id in 0..<35 {
         let _ = group.spawn(allow_failure=true, () => {
-          let addr = @socket.Addr::new(0x7F000001, port)
+          let addr = @socket.Addr(
+            @socket.IpAddr::v4(0x7F000001U),
+            port.to_uint16(),
+          )
           let conn = @socket.Tcp::connect(addr)
           defer conn.close()
 
@@ -299,10 +302,10 @@ async test "protocol stress: High-concurrency burst connections with mixed traff
             0 => {
               // Full GET /hello.txt
               conn.write(
-                "GET /hello.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+                b"GET /hello.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
               )
-              let status_line = match conn.read_until("\r\n") {
-                Some(s) => s
+              let status_line = match conn.read_until(b"\r\n") {
+                Some(s) => @utf8.decode_lossy(s)
                 None => abort("worker 0: missing status line")
               }
               assert_eq(m6_parse_status(status_line), 200)
@@ -310,10 +313,10 @@ async test "protocol stress: High-concurrency burst connections with mixed traff
             1 => {
               // Range GET /hello.txt (bytes=6-12 -> "moonbit")
               conn.write(
-                "GET /hello.txt HTTP/1.1\r\nHost: localhost\r\nRange: bytes=6-12\r\nConnection: close\r\n\r\n",
+                b"GET /hello.txt HTTP/1.1\r\nHost: localhost\r\nRange: bytes=6-12\r\nConnection: close\r\n\r\n",
               )
-              let status_line = match conn.read_until("\r\n") {
-                Some(s) => s
+              let status_line = match conn.read_until(b"\r\n") {
+                Some(s) => @utf8.decode_lossy(s)
                 None => abort("worker 1: missing status line")
               }
               assert_eq(m6_parse_status(status_line), 206)
@@ -325,10 +328,10 @@ async test "protocol stress: High-concurrency burst connections with mixed traff
             2 => {
               // HEAD request
               conn.write(
-                "HEAD /hello.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+                b"HEAD /hello.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
               )
-              let status_line = match conn.read_until("\r\n") {
-                Some(s) => s
+              let status_line = match conn.read_until(b"\r\n") {
+                Some(s) => @utf8.decode_lossy(s)
                 None => abort("worker 2: missing status line")
               }
               assert_eq(m6_parse_status(status_line), 200)
@@ -336,17 +339,17 @@ async test "protocol stress: High-concurrency burst connections with mixed traff
             3 => {
               // 404 request
               conn.write(
-                "GET /m6_nonexistent_file.dat HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+                b"GET /m6_nonexistent_file.dat HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
               )
-              let status_line = match conn.read_until("\r\n") {
-                Some(s) => s
+              let status_line = match conn.read_until(b"\r\n") {
+                Some(s) => @utf8.decode_lossy(s)
                 None => abort("worker 3: missing status line")
               }
               assert_eq(m6_parse_status(status_line), 404)
             }
             _ => {
               // Abrupt truncated disconnect mid-request
-              conn.write("GET /hello")
+              conn.write(b"GET /hello")
               conn.close()
             }
           }
@@ -371,7 +374,7 @@ async test "protocol stress: Empirical Win32 zero handle leak verification acros
   let test_bytes = Bytes::makei(file_size, fn(i) {
     ((i * 17 + 7) % 256).to_byte()
   })
-  @fs.write_file(test_file, test_bytes)
+  @fs.write_binary(test_file, test_bytes)
   defer (@fs.remove(test_file) catch { _ => () })
 
   // 1. Initial warm-up to initialize runtime socket thread pools and Winsock
@@ -392,7 +395,7 @@ async test "protocol stress: Empirical Win32 zero handle leak verification acros
     @server.with_server_at(config, 0, async fn(server) {
       defer server.stop()
       let port = server.port()
-      let addr = @socket.Addr::new(0x7F000001, port)
+      let addr = @socket.Addr(@socket.IpAddr::v4(0x7F000001U), port.to_uint16())
 
       // 20 normal TransmitFile requests
       for _ in 0..<20 {
@@ -407,10 +410,10 @@ async test "protocol stress: Empirical Win32 zero handle leak verification acros
         let conn = @socket.Tcp::connect(addr)
         let req = "GET /hello.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
         for i in 0..<req.length() {
-          conn.write(req[i:i + 1].to_owned())
+          conn.write(@utf8.encode(req[i:i + 1].to_owned()))
           @async.pause()
         }
-        if conn.read_until("\r\n\r\n") is Some(_) {
+        if conn.read_until(b"\r\n\r\n") is Some(_) {
           let _ = conn.read_exactly(14) catch { _ => b"" }
         }
         conn.close()
@@ -419,7 +422,7 @@ async test "protocol stress: Empirical Win32 zero handle leak verification acros
       // 20 abrupt truncation disconnects mid-header
       for _ in 0..<20 {
         let conn = @socket.Tcp::connect(addr)
-        conn.write("GET /hello.txt HTTP/1.1\r\nHost: loca")
+        conn.write(b"GET /hello.txt HTTP/1.1\r\nHost: loca")
         conn.close()
         @async.pause()
       }
@@ -428,9 +431,9 @@ async test "protocol stress: Empirical Win32 zero handle leak verification acros
       for _ in 0..<20 {
         let conn = @socket.Tcp::connect(addr)
         conn.write(
-          "GET /m6_leak_check.dat HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+          b"GET /m6_leak_check.dat HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
         )
-        let _ = conn.read_until("\r\n\r\n")
+        let _ = conn.read_until(b"\r\n\r\n")
         let _ = conn.read_exactly(32768) catch { _ => b"" }
         conn.close()
         @async.pause()
@@ -443,9 +446,9 @@ async test "protocol stress: Empirical Win32 zero handle leak verification acros
             let conn = @socket.Tcp::connect(addr)
             defer conn.close()
             conn.write(
-              "GET /hello.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+              b"GET /hello.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
             )
-            if conn.read_until("\r\n\r\n") is Some(_) {
+            if conn.read_until(b"\r\n\r\n") is Some(_) {
               let _ = conn.read_exactly(14) catch { _ => b"" }
             }
           })

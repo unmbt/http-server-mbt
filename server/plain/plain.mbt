@@ -12,22 +12,49 @@ pub struct Server {
 }
 
 ///|
+let active_loops : Array[(Ref[Int32], @http_loop.LoopState)] = []
+
+///|
+fn find_loop(active_requests : Ref[Int32]) -> @http_loop.LoopState? {
+  for pair in active_loops {
+    if physical_equal(pair.0, active_requests) {
+      return Some(pair.1)
+    }
+  }
+  None
+}
+
+///|
+fn remove_loop(active_requests : Ref[Int32]) -> Unit {
+  let mut idx = -1
+  for i = 0; i < active_loops.length(); i = i + 1 {
+    if physical_equal(active_loops[i].0, active_requests) {
+      idx = i
+      break
+    }
+  }
+  if idx >= 0 {
+    ignore(active_loops.remove(idx))
+  }
+}
+
+///|
 pub fn Server::config(self : Server) -> @core.Config {
   self.config
 }
 
 ///|
 pub fn Server::port(self : Server) -> Int32 {
-  self.listener.addr.port()
+  self.listener.local_addr().port.to_int()
 }
 
 ///|
 pub fn Server::stop(self : Server) -> Unit {
   if !self.stopped {
     self.stopped = true
-    if self.accept_task is Some(task) {
-      task.cancel()
-    }
+  }
+  if find_loop(self.active_requests) is Some(loop_state) {
+    loop_state.stop()
   }
 }
 
@@ -36,21 +63,18 @@ pub async fn Server::stop_and_drain(
   self : Server,
   timeout_ms~ : Int32 = 5000,
 ) -> Unit {
-  self.stop()
-  @async.protect_from_cancel(() => {
-    let mut waited = 0
-    while self.active_requests.val > 0 && waited < timeout_ms {
-      @async.sleep(10)
-      waited += 10
-    }
-  })
-  @async.protect_from_cancel(() => {
-    if self.task is Some(t) {
-      t.cancel()
-      ignore(t.wait() catch { _ => () })
-    }
-    self.engine.close()
-  })
+  self.stopped = true
+  match find_loop(self.active_requests) {
+    Some(loop_state) => loop_state.stop_and_drain(timeout_ms~)
+    None =>
+      @async.protect_from_cancel(() => {
+        if self.task is Some(t) {
+          t.cancel()
+          ignore(t.wait() catch { _ => () })
+        }
+        self.engine.close()
+      })
+  }
 }
 
 ///|
@@ -91,7 +115,11 @@ pub async fn with_server_at(
   @core.validate_config(config)
   let engine = @root.StaticEngine::open(config)
   defer engine.close()
-  let listener = @socket.TcpServer(@socket.Addr::new(0, port), reuse_addr=true)
+  let listener = @socket.TcpServer(
+    @socket.Addr(@socket.IpAddr::v4(0U), port.to_uint16()),
+    reuse_addr=true,
+  )
+  let loop_state = @http_loop.LoopState::new(listener, engine, config)
   let server : Server = {
     listener,
     engine,
@@ -99,163 +127,50 @@ pub async fn with_server_at(
     stopped: false,
     task: None,
     accept_task: None,
-    active_requests: { val: 0, },
+    active_requests: loop_state.active_requests,
   }
-  defer listener.close()
-  @async.with_task_group() <| group => {
-    let server_task = group.spawn(allow_failure=true, () => {
-      @async.with_task_group() <| clients => {
-        let accepting = clients.spawn(allow_failure=true, () => {
-          defer listener.close()
-          while !server.stopped {
-            // Pause while the shared owner is full. Concurrent listeners may
-            // already have an accept pending: recheck atomically before
-            // allocating any protocol/TLS state and close excess sockets.
-            if !@native.connection_available() {
-              @async.sleep(10)
-              continue
-            }
-            let (tcp, _) = listener.accept()
-            if !@native.try_acquire_connection() {
-              tcp.close()
-              continue
-            }
-            clients.spawn_bg(allow_failure=true, () => {
-              defer @native.release_connection()
-              defer tcp.close()
-              handle_connection(server, tcp)
-            })
-          }
-        })
-        server.accept_task = Some(accepting)
-      }
-    })
-    server.task = Some(server_task)
-    defer {
-      server.stop()
-      server_task.cancel()
-    }
-    let result = Ok(action(server)) catch { err => Err(err) }
-    server.stop_and_drain()
-    server_task.cancel()
-    match result {
-      Ok(_) => ()
-      Err(err) => raise err
-    }
-  }
-}
-
-///|
-fn status_reason(status : Int32) -> String {
-  match status {
-    200 => "OK"
-    206 => "Partial Content"
-    301 => "Moved Permanently"
-    302 => "Found"
-    304 => "Not Modified"
-    204 => "No Content"
-    400 => "Bad Request"
-    401 => "Unauthorized"
-    403 => "Forbidden"
-    404 => "Not Found"
-    405 => "Method Not Allowed"
-    416 => "Range Not Satisfiable"
-    500 => "Internal Server Error"
-    _ => "OK"
-  }
-}
-
-///|
-async fn send_response(
-  tcp : @socket.Tcp,
-  response : @root.Response,
-  http11 : Bool,
-) -> Bool {
-  defer response.close()
-  let streaming = response.content_length() is None
-  let chunked = streaming && http11
-  response.check()
-  if streaming && !http11 {
-    response.headers["Connection"] = "close"
-  }
-  if chunked {
-    response.headers["Transfer-Encoding"] = "chunked"
-  }
-  let headers = StringBuilder(size_hint=256)
-  headers.write_string(
-    "HTTP/1.1 \{response.status} \{status_reason(response.status)}\r\n",
+  active_loops.push((server.active_requests, loop_state))
+  defer remove_loop(server.active_requests)
+  loop_state.run(
+    async fn(tcp) { handle_connection(loop_state, tcp) },
+    async fn() { action(server) },
+    on_server_task=fn(t) { server.task = Some(t) },
+    on_accept_task=fn(t) { server.accept_task = Some(t) },
   )
-  for key, value in response.headers {
-    headers.write_string("\{key}: \{value}\r\n")
-  }
-  headers.write_string("\r\n")
-  let header_ok = try {
-    tcp.write(headers.to_string())
-    true
-  } catch {
-    _ => false
-  }
-  guard header_ok else { return false }
-  try {
-    if chunked {
-      response.write_to(tcp, chunked=true)
-    } else {
-      response.send_to(tcp)
-    }
-    !(streaming && !http11)
-  } catch {
-    _ => false
-  }
 }
 
 ///|
-async fn handle_connection(server : Server, tcp : @socket.Tcp) -> Unit {
+async fn handle_connection(
+  loop_state : @http_loop.LoopState,
+  tcp : @socket.Tcp,
+) -> Unit {
   if !@native.try_acquire_body(32768) {
     return
   }
   defer @native.release_body(32768)
-  let reader = @framing.Connection::new(tcp)
-  while !server.stopped {
-    let head = if server.config.idle_timeout_ms > 0 {
-      @async.with_timeout_opt(server.config.idle_timeout_ms, () => {
-        reader.read_request()
-      })
-    } else {
-      Some(reader.read_request())
-    }
-    guard head is Some(head) else { break }
+  loop_state.serve_requests(tcp, tcp.fd(), async fn(_reader, head) {
     let req = head.request
-    server.active_requests.val += 1
-    let keep = {
-      defer {
-        server.active_requests.val -= 1
+    match loop_state.engine.handle(req) {
+      @root.HandleResult::Handled(response) =>
+        @http_loop.send_response(tcp, Some(tcp), response, head.http11)
+      @root.HandleResult::Next => {
+        ignore(@http_loop.send_fallback_status(tcp, 404, "Not Found"))
+        false
       }
-      let keep = match server.engine.handle(req) {
-        @root.HandleResult::Handled(response) =>
-          send_response(tcp, response, head.http11)
-        @root.HandleResult::Next => send_error(tcp, 404, "Not Found")
-        @root.HandleResult::Error(@root.ServerError::Forbidden(_)) =>
-          send_error(tcp, 403, "Forbidden")
-        @root.HandleResult::Error(@root.ServerError::Overloaded) =>
-          send_error(tcp, 503, "Service Unavailable")
-        @root.HandleResult::Error(_) =>
-          send_error(tcp, 500, "Internal Server Error")
+      @root.HandleResult::Error(@root.ServerError::Forbidden(_)) => {
+        ignore(@http_loop.send_fallback_status(tcp, 403, "Forbidden"))
+        false
       }
-      if keep && head.keep_alive {
-        reader.drain()
+      @root.HandleResult::Error(@root.ServerError::Overloaded) => {
+        ignore(@http_loop.send_fallback_status(tcp, 503, "Service Unavailable"))
+        false
       }
-      keep
+      @root.HandleResult::Error(_) => {
+        ignore(
+          @http_loop.send_fallback_status(tcp, 500, "Internal Server Error"),
+        )
+        false
+      }
     }
-    if !keep || !head.keep_alive {
-      break
-    }
-  }
-}
-
-///|
-async fn send_error(tcp : @socket.Tcp, status : Int32, reason : String) -> Bool {
-  tcp.write(
-    "HTTP/1.1 \{status} \{reason}\r\nConnection: close\r\nContent-Length: \{reason.length()}\r\n\r\n\{reason}",
-  )
-  false
+  })
 }

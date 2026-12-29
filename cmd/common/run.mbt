@@ -1,16 +1,16 @@
 ///|
-#cfg(any(target="native", target="llvm"))
+#cfg(target="native")
 extern "c" fn runtime_native_exit(code : Int32) = "exit"
 
 ///|
-#cfg(not(any(target="native", target="llvm")))
+#cfg(not(target="native"))
 fn runtime_native_exit(code : Int32) -> Unit {
   abort("exit(\{code})")
 }
 
 ///|
 async fn eprint_err(msg : String) -> Unit {
-  @stdio.stderr.write(msg) catch {
+  @stdio.stderr.text.write(msg) catch {
     _ => ()
   }
 }

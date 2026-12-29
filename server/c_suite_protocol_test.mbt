@@ -39,11 +39,11 @@ async fn proto_request_full(
   headers : Array[(String, String)],
   meth : String,
 ) -> (Int32, Map[String, String], Bytes) {
-  let addr = @socket.Addr::new(0x7F000001, port)
+  let addr = @socket.Addr(@socket.IpAddr::v4(0x7F000001U), port.to_uint16())
   let conn = @socket.Tcp::connect(addr)
   defer conn.close()
 
-  let sb = StringBuilder(size_hint=256)
+  let sb = StringBuilder(capacity=256)
   sb.write_string(
     "\{meth} \{path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n",
   )
@@ -52,10 +52,10 @@ async fn proto_request_full(
     sb.write_string("\{k}: \{v}\r\n")
   }
   sb.write_string("\r\n")
-  conn.write(sb.to_string())
+  conn.write(@utf8.encode(sb.to_string()))
 
-  let status_line = match conn.read_until("\r\n") {
-    Some(s) => s
+  let status_line = match conn.read_until(b"\r\n") {
+    Some(s) => @utf8.decode_lossy(s)
     None => abort("proto_request: missing status line")
   }
   let status = fi_parse_status(status_line)
@@ -510,12 +510,12 @@ async test "C012 ~ C015: Custom MIME, .types parsing, and default extension comp
   })
 
   // C013: Load .types file via @core.parse_types and check nonexistent failure
-  let types_content = @fs.read_file("testdata/public/custom_mime_type.types").text()
+  let types_content = @fs.read_text("testdata/public/custom_mime_type.types")
   let types_map = @core.parse_types(types_content)
   assert_eq(types_map.get("opml"), Some("application/foo"))
 
   let nonexistent_failed = try {
-    let _ = @fs.read_file("testdata/public/nonexistent_file.types")
+    let _ = @fs.read_text("testdata/public/nonexistent_file.types")
     false
   } catch {
     _ => true
@@ -523,9 +523,9 @@ async test "C012 ~ C015: Custom MIME, .types parsing, and default extension comp
   assert_true(nonexistent_failed)
 
   // C014: Dedicated secret .types file mapping opml to application/secret
-  let secret_types_content = @fs.read_file(
+  let secret_types_content = @fs.read_text(
     "testdata/fixtures/custom_mime_type.types",
-  ).text()
+  )
   let secret_types_map = @core.parse_types(secret_types_content)
   assert_eq(secret_types_map.get("opml"), Some("application/secret"))
 

@@ -12,7 +12,7 @@ async test "transport lifecycle: 20 concurrent requests & 50 rapid connection ch
   @server.with_server_at(config, 0, async fn(server) {
     defer server.stop()
     let port = server.port()
-    let addr = @socket.Addr::new(0x7F000001, port)
+    let addr = @socket.Addr(@socket.IpAddr::v4(0x7F000001U), port.to_uint16())
 
     // Phase 1: 50 rapid connection open & immediate closes (churn)
     for _ in 0..<50 {
@@ -82,7 +82,7 @@ async test "transport lifecycle: TransmitFile zero-copy vs bounded buffer stream
   let pattern_bytes = Bytes::makei(file_size, fn(i) {
     ((i * 7 + 13) % 251).to_byte()
   })
-  @fs.write_file(test_file, pattern_bytes)
+  @fs.write_binary(test_file, pattern_bytes)
   defer (@fs.remove(test_file) catch { _ => () })
 
   let config = @core.Config::default("testdata/public")
@@ -167,7 +167,7 @@ async test "transport lifecycle: Abrupt client disconnect during bounded-buffer 
   let test_file = "testdata/public/m1_stream_abort.dat"
   let file_size = 300000 // 300KB
   let pattern_bytes = Bytes::makei(file_size, fn(i) { (i % 255).to_byte() })
-  @fs.write_file(test_file, pattern_bytes)
+  @fs.write_binary(test_file, pattern_bytes)
   defer (@fs.remove(test_file) catch { _ => () })
 
   let config = @core.Config::default("testdata/public")
@@ -176,15 +176,15 @@ async test "transport lifecycle: Abrupt client disconnect during bounded-buffer 
   @server.with_server_at(config, 0, acceptor=fallback_acc, async fn(server) {
     defer server.stop()
     let port = server.port()
-    let addr = @socket.Addr::new(0x7F000001, port)
+    let addr = @socket.Addr(@socket.IpAddr::v4(0x7F000001U), port.to_uint16())
 
     // Abruptly disconnect 5 clients mid-stream
     for _ in 0..<5 {
       let conn = @socket.Tcp::connect(addr)
       conn.write(
-        "GET /m1_stream_abort.dat HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        b"GET /m1_stream_abort.dat HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
       )
-      let _ = conn.read_until("\r\n\r\n")
+      let _ = conn.read_until(b"\r\n\r\n")
       // Read partial 8KB then close
       let _ = conn.read_exactly(8192)
       conn.close()
@@ -229,12 +229,12 @@ async test "transport lifecycle: Failing Acceptor::accept closes socket cleanly 
   @server.with_server_at(config, 0, acceptor=failing_acc, async fn(server) {
     defer server.stop()
     let port = server.port()
-    let addr = @socket.Addr::new(0x7F000001, port)
+    let addr = @socket.Addr(@socket.IpAddr::v4(0x7F000001U), port.to_uint16())
 
     for _ in 0..<10 {
       let conn = @socket.Tcp::connect(addr)
       // Socket should be closed by server immediately when accept fails
-      let line = conn.read_until("\r\n")
+      let line = conn.read_until(b"\r\n")
       assert_true(line is None)
       conn.close()
     }
@@ -341,10 +341,13 @@ async test "transport lifecycle: Process handle count audit shows 0 handle leaks
         assert_eq(s, 404)
       } else {
         // Abrupt connect and close
-        let addr = @socket.Addr::new(0x7F000001, port)
+        let addr = @socket.Addr(
+          @socket.IpAddr::v4(0x7F000001U),
+          port.to_uint16(),
+        )
         let conn = @socket.Tcp::connect(addr)
         conn.write(
-          "GET /hello.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+          b"GET /hello.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
         )
         // Let the Windows IOCP accept/read completion observe the request
         // before closing the client socket; an immediate close can strand a

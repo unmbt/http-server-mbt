@@ -321,6 +321,26 @@ test "adversarial: Range RFC 7233 and 416 errors" {
     @core.parse_range_spec("bytes=-9999999999999999999", 100L),
     NotSatisfiable,
   )
+  assert_eq(
+    @core.parse_range_spec("bytes=0-99999999999999999999", 100L),
+    NotSatisfiable,
+  )
+  assert_eq(
+    @core.parse_range_spec("bytes=99999999999999999999-", 100L),
+    NotSatisfiable,
+  )
+  assert_eq(
+    @core.parse_range_spec("bytes=-99999999999999999999", 100L),
+    NotSatisfiable,
+  )
+  assert_eq(
+    @core.parse_range_spec("bytes=0-9223372036854775808", 100L),
+    NotSatisfiable,
+  )
+  assert_eq(
+    @core.parse_range_spec("bytes=0-9223372036854775807", 100L),
+    Satisfiable({ start: 0L, end: 99L, }),
+  )
 
   // Content-Range formatting
   assert_eq(@core.format_content_range(0L, 4L, 10L), "bytes 0-4/10")
@@ -352,14 +372,40 @@ test "adversarial: UTF-8 decoding and overlong bypass prevention" {
     },
   )
 
-  // Documented UTF-16 surrogate half behavior: %ED%A0%80 (0xD800)
-  let surrogate_res = @core.resolve_path("public", "/", "/%ED%A0%80")
+  // UTF-16 surrogate half %ED%A0%80 (0xD800) is rejected as invalid UTF-8
   assert_true(
-    match surrogate_res {
-      Ok(s) => s.length() == 8 && s.has_prefix("public/")
+    match @core.resolve_path("public", "/", "/%ED%A0%80") {
+      Err(MalformedUri(_)) => true
       _ => false
     },
   )
+
+  // Non-BMP Unicode and valid/invalid percent-encoding
+  assert_eq(
+    @core.decode_percent("/rocket/%F0%9F%9A%80/earth/%F0%9F%8C%8D") catch {
+      _ => "err"
+    },
+    "/rocket/🚀/earth/🌍",
+  )
+  assert_eq(
+    @core.decode_percent("/mixed/🚀/%2520/中文") catch {
+      _ => "err"
+    },
+    "/mixed/🚀/%20/中文",
+  )
+  assert_eq(
+    @core.resolve_path("public", "/", "/%F0%9F%9A%80.txt"),
+    Ok("public/🚀.txt"),
+  )
+  // Truncated / invalid continuation / out-of-range UTF-8 percent sequences
+  for bad in ["/%E4%B8", "/%E4%20%80", "/%F4%90%80%80", "/%2", "/%ZZ"] {
+    assert_true(
+      match @core.resolve_path("public", "/", bad) {
+        Err(MalformedUri(_)) => true
+        _ => false
+      },
+    )
+  }
 
   // Documented Windows device name edge cases:
   // CONIN$ and CONOUT$ are currently not blocked by is_windows_reserved_name

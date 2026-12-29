@@ -7,12 +7,12 @@ async fn ch1_test_request(
   port : Int32,
   raw_req : String,
 ) -> (Int32, Map[String, String], Bytes) {
-  let addr = @socket.Addr::new(0x7F000001, port)
+  let addr = @socket.Addr(@socket.IpAddr::v4(0x7F000001U), port.to_uint16())
   let conn = @socket.Tcp::connect(addr)
   defer conn.close()
-  conn.write(raw_req)
-  let status_line = match conn.read_until("\r\n") {
-    Some(s) => s
+  conn.write(@utf8.encode(raw_req))
+  let status_line = match conn.read_until(b"\r\n") {
+    Some(s) => @utf8.decode_lossy(s)
     None => abort("ch1: no status line")
   }
   let parts = status_line.split(" ").to_array()
@@ -29,8 +29,8 @@ async fn ch1_test_request(
   }
   let headers : Map[String, String] = Map([])
   for ;; {
-    let line = match conn.read_until("\r\n") {
-      Some(s) => s
+    let line = match conn.read_until(b"\r\n") {
+      Some(s) => @utf8.decode_lossy(s)
       None => break
     }
     if line.length() == 0 {
@@ -67,15 +67,17 @@ async fn ch1_test_request(
 
 ///|
 async test "transfer stress: Direct TransmitFile return code verification (proves zero-copy not fallback)" {
-  let listener = @socket.TcpServer(@socket.Addr::new(0x7F000001, 0))
+  let listener = @socket.TcpServer(
+    @socket.Addr(@socket.IpAddr::v4(0x7F000001U), 0),
+  )
   defer listener.close()
   @async.with_task_group() <| group => {
     let peer = group.spawn(() => {
-      let (tcp, _) = listener.accept()
+      let tcp = listener.accept()
       defer tcp.close()
       assert_eq(tcp.read_exactly(21), b"hello moonbit\nmoonbit")
     })
-    let conn = @socket.Tcp::connect(listener.addr)
+    let conn = @socket.Tcp::connect(listener.local_addr())
     defer conn.close()
     assert_eq(
       test_transmit_file(conn.fd(), "testdata/public/hello.txt", 0L, 14L),
@@ -97,7 +99,7 @@ async test "transfer stress: Multi-chunk 2.5MB full download and Range boundary 
   let pattern_bytes = Bytes::makei(file_size, fn(i) {
     ((i * 37 + 13) % 256).to_byte()
   })
-  @fs.write_file(test_file, pattern_bytes)
+  @fs.write_binary(test_file, pattern_bytes)
   defer (@fs.remove(test_file) catch { _ => () })
 
   @server.with_server_at(config, 0, async fn(server) {
@@ -153,7 +155,7 @@ async test "transfer stress: Abrupt client disconnection during large file trans
   let test_file = "testdata/public/ch1_abort_file.dat"
   let file_size = 2000000 // 2MB
   let pattern_bytes = Bytes::makei(file_size, fn(i) { (i % 251).to_byte() })
-  @fs.write_file(test_file, pattern_bytes)
+  @fs.write_binary(test_file, pattern_bytes)
   defer (@fs.remove(test_file) catch { _ => () })
 
   @server.with_server_at(config, 0, async fn(server) {
@@ -170,13 +172,13 @@ async test "transfer stress: Abrupt client disconnection during large file trans
     let before_handles = handle_leak_baseline()
 
     // 1. First client requests 2MB file, reads only 128KB, and abruptly closes socket
-    let addr = @socket.Addr::new(0x7F000001, port)
+    let addr = @socket.Addr(@socket.IpAddr::v4(0x7F000001U), port.to_uint16())
     let conn1 = @socket.Tcp::connect(addr)
     conn1.write(
-      "GET /ch1_abort_file.dat HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+      b"GET /ch1_abort_file.dat HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
     )
     // Read partial 128KB (2 chunks)
-    let _ = conn1.read_until("\r\n\r\n")
+    let _ = conn1.read_until(b"\r\n\r\n")
     let _partial = conn1.read_exactly(131072)
     // Abruptly close connection while TransmitFile is actively in progress
     conn1.close()
@@ -196,9 +198,9 @@ async test "transfer stress: Abrupt client disconnection during large file trans
     for _ in 0..<5 {
       let c = @socket.Tcp::connect(addr)
       c.write(
-        "GET /ch1_abort_file.dat HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        b"GET /ch1_abort_file.dat HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
       )
-      let _ = c.read_until("\r\n\r\n")
+      let _ = c.read_until(b"\r\n\r\n")
       let _ = c.read_exactly(4096)
       c.close()
       @async.pause()

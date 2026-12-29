@@ -2,7 +2,7 @@
 priv struct EngineOwner {
   mut closing : Bool
   mut planning : Int32
-  idle : @async.CondVar
+  idle : @async.Cond
 }
 
 ///|
@@ -87,7 +87,7 @@ priv struct BodyState {
   mut cursor : Int64
   mut closed : Bool
   mut reading : Bool
-  idle : @async.CondVar
+  idle : @async.Cond
   runtime : @native.Runtime
   mut body_charge : Int32
   mut released : Bool
@@ -125,7 +125,7 @@ pub async fn StaticEngine::open(config : @core.Config) -> StaticEngine {
     mime_registry,
     root,
     runtime,
-    owner: { closing: false, planning: 0, idle: @async.CondVar::Cond(), },
+    owner: { closing: false, planning: 0, idle: @async.Cond(), },
     responses: Map([]),
     next_id: 0,
   }
@@ -142,7 +142,7 @@ pub async fn[T] with_engine(
 }
 
 ///|
-async fn BodyState::close(self : BodyState) -> Unit {
+async fn BodyState::close(self : BodyState) -> Unit nocancel {
   self.closed = true
   @async.protect_from_cancel(() => {
     match self.body {
@@ -169,7 +169,7 @@ async fn BodyState::close(self : BodyState) -> Unit {
 }
 
 ///|
-pub async fn StaticEngine::close(self : StaticEngine) -> Unit {
+pub async fn StaticEngine::close(self : StaticEngine) -> Unit nocancel {
   self.owner.closing = true
   self.runtime.stop()
   @async.protect_from_cancel(() => {
@@ -232,7 +232,7 @@ pub async fn StaticEngine::handle(
         cursor: 0L,
         closed: false,
         reading: false,
-        idle: @async.CondVar::Cond(),
+        idle: @async.Cond(),
         runtime: self.runtime,
         body_charge: 0,
         released: false,
@@ -355,14 +355,10 @@ pub async fn Response::read(self : Response, max_len~ : Int32 = 65536) -> Bytes 
     Empty => b""
     Bytes(b) =>
       b[self.state.cursor.to_int():self.state.cursor.to_int() + count].to_owned()
-    FileRegion(file, offset, _) => {
-      file.check() catch {
-        e => raise map_native_error(e)
-      }
+    FileRegion(file, offset, _) =>
       file.read(offset + self.state.cursor, count) catch {
         e => raise map_native_error(e)
       }
-    }
     Listing(stream) => stream.read(count)
   }
   if self.state.closed || self.owner.closing {
@@ -409,7 +405,7 @@ pub async fn Response::to_bytes(self : Response, max_bytes~ : Int32) -> Bytes {
 }
 
 ///|
-pub async fn Response::close(self : Response) -> Unit {
+pub async fn Response::close(self : Response) -> Unit nocancel {
   self.state.close()
   self.registry.remove(self.id)
 }
@@ -418,7 +414,7 @@ pub async fn Response::close(self : Response) -> Unit {
 /// Write a body through a bounded writer; chunked is HTTP/1.1 framing only.
 pub async fn Response::write_to(
   self : Response,
-  writer : &@io.Writer,
+  writer : &@io.BinaryWriter,
   chunked~ : Bool = false,
 ) -> Unit {
   for ;; {
@@ -427,15 +423,15 @@ pub async fn Response::write_to(
       break
     }
     if chunked {
-      writer.write(chunk.length().to_string(radix=16) + "\r\n")
+      writer.write(@utf8.encode(chunk.length().to_string(radix=16) + "\r\n"))
     }
     writer.write(chunk)
     if chunked {
-      writer.write("\r\n")
+      writer.write(b"\r\n")
     }
   }
   if chunked {
-    writer.write("0\r\n\r\n")
+    writer.write(b"0\r\n\r\n")
   }
 }
 
@@ -462,17 +458,18 @@ pub async fn Response::send_to(self : Response, tcp : @socket.Tcp) -> Unit {
         self.close()
       }
       let mut kernel = true
+      let kernel_block = Int32::max(self.block_size, 1048576)
       while self.state.cursor < length {
         if self.state.closed || self.owner.closing {
           raise Closed
         }
         let left = length - self.state.cursor
-        let count = if left < self.block_size.to_int64() {
-          left.to_int()
-        } else {
-          self.block_size
-        }
         if kernel {
+          let count = if left < kernel_block.to_int64() {
+            left.to_int()
+          } else {
+            kernel_block
+          }
           let sent = file.send(tcp.fd(), offset + self.state.cursor, count) catch {
             e => raise map_native_error(e)
           }
@@ -486,6 +483,11 @@ pub async fn Response::send_to(self : Response, tcp : @socket.Tcp) -> Unit {
             None => kernel = false
           }
         } else {
+          let count = if left < self.block_size.to_int64() {
+            left.to_int()
+          } else {
+            self.block_size
+          }
           let chunk = file.read(offset + self.state.cursor, count) catch {
             e => raise map_native_error(e)
           }

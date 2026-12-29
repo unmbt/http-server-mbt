@@ -22,9 +22,9 @@ async test "N-20 If-Range requires a reliable validator" {
 ///|
 async test "N-20 truncation is an error rather than EOF" {
   let dir = @fs.tmpdir(prefix="hs-truncate-")
-  defer @fs.rmdir(dir, recursive=true)
+  defer @fs.remove(dir, recursive=true)
   let path = dir + "/n20_truncate.txt"
-  @fs.write_file(path, "original bytes")
+  @fs.write_text(path, "original bytes")
   defer @fs.remove(path)
   let engine = @http-server-mbt.StaticEngine::open(@core.Config::default(dir))
   defer engine.close()
@@ -35,7 +35,7 @@ async test "N-20 truncation is an error rather than EOF" {
   }
   match engine.handle(req) {
     Handled(response) => {
-      @fs.write_file(path, "x")
+      @fs.write_text(path, "x")
       let mut rejected = false
       ignore(response.to_bytes(max_bytes=16777216)) catch {
         _ => rejected = true

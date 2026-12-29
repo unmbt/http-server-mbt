@@ -13,15 +13,15 @@ const TEST_HOST : String = "localhost"
 
 ///|
 async test "tls loopback: handshake, data exchange, clean shutdown" {
-  let cert = @fs.read_file("testdata/tls/server_cert.pem").binary()
-  let key = @fs.read_file("testdata/tls/server_key.pem").binary()
+  let cert = @fs.read_binary("testdata/tls/server_cert.pem")
+  let key = @fs.read_binary("testdata/tls/server_key.pem")
   let server_acc = @tls.TlsAcceptor::new_server(cert, key)
   defer server_acc.close()
   let client_acc = @tls.TlsAcceptor::new_client(ca=cert)
   defer client_acc.close()
   // c2s: client → server; s2c: server → client
-  let (c2s_r, c2s_w) = @io.pipe()
-  let (s2c_r, s2c_w) = @io.pipe()
+  let (c2s_r, c2s_w) = @io.memory_pipe()
+  let (s2c_r, s2c_w) = @io.memory_pipe()
   @async.with_task_group() <| group => {
     group.spawn_bg(() => {
       let conn = client_acc.connect(TEST_HOST, reader=s2c_r, writer=c2s_w)
@@ -34,7 +34,7 @@ async test "tls loopback: handshake, data exchange, clean shutdown" {
       // Consume the server's close_notify so its shutdown write completes.
       let buf = FixedArray::make(512, b'\x00')
       for ;; {
-        let n = conn.read(buf)
+        let n = conn.read_into(buf.mut_view())
         if n == 0 {
           break
         }
@@ -48,7 +48,7 @@ async test "tls loopback: handshake, data exchange, clean shutdown" {
     // Wait for the client's close_notify: a clean TLS EOF.
     let buf = FixedArray::make(512, b'\x00')
     for ;; {
-      let n = server_conn.read(buf)
+      let n = server_conn.read_into(buf.mut_view())
       if n == 0 {
         break
       }
@@ -62,8 +62,8 @@ async test "tls loopback: handshake, data exchange, clean shutdown" {
 
 ///|
 async test "tls server rejects wrong key passphrase" {
-  let cert = @fs.read_file("testdata/tls/server_cert.pem").binary()
-  let key = @fs.read_file("testdata/tls/server_key_enc.pem").binary()
+  let cert = @fs.read_binary("testdata/tls/server_cert.pem")
+  let key = @fs.read_binary("testdata/tls/server_key_enc.pem")
   try @tls.TlsAcceptor::new_server(cert, key, passphrase=b"wrong-pass") catch {
     @tls.TlsError::TlsError(..) => ()
     _ => fail("expected TlsError")
@@ -79,19 +79,19 @@ async test "tls server rejects wrong key passphrase" {
 
 ///|
 async test "tls client verifies hostname and rejects mismatch" {
-  let cert = @fs.read_file("testdata/tls/server_cert.pem").binary()
-  let key = @fs.read_file("testdata/tls/server_key.pem").binary()
+  let cert = @fs.read_binary("testdata/tls/server_cert.pem")
+  let key = @fs.read_binary("testdata/tls/server_key.pem")
   let server_acc = @tls.TlsAcceptor::new_server(cert, key)
   defer server_acc.close()
   let client_acc = @tls.TlsAcceptor::new_client(ca=cert)
   defer client_acc.close()
   // Real sockets: kernel buffering absorbs handshake flights regardless of
   // which side gives up first, so failure sequencing stays deadlock-free.
-  let listener = @socket.TcpServer(@socket.Addr::new(0, 0))
-  let port = listener.addr.port()
+  let listener = @socket.TcpServer(@socket.Addr(@socket.IpAddr::v4(0U), 0))
+  let port = listener.local_addr().port
   @async.with_task_group() <| group => {
     group.spawn_bg(allow_failure=true, () => {
-      let (tcp, _addr) = listener.accept()
+      let tcp = listener.accept()
       defer tcp.close()
       try server_acc.accept(reader=tcp, writer=tcp) catch {
         _ => ()
@@ -123,18 +123,18 @@ async test "tls client verifies hostname and rejects mismatch" {
 
 ///|
 async test "tls insecure client skips verification" {
-  let cert = @fs.read_file("testdata/tls/server_cert.pem").binary()
-  let key = @fs.read_file("testdata/tls/server_key.pem").binary()
+  let cert = @fs.read_binary("testdata/tls/server_cert.pem")
+  let key = @fs.read_binary("testdata/tls/server_key.pem")
   let server_acc = @tls.TlsAcceptor::new_server(cert, key)
   defer server_acc.close()
   // Explicit secure=false equivalent: no CA, verification disabled (AD-09).
   let client_acc = @tls.TlsAcceptor::new_client(insecure=true)
   defer client_acc.close()
-  let listener = @socket.TcpServer(@socket.Addr::new(0, 0))
-  let port = listener.addr.port()
+  let listener = @socket.TcpServer(@socket.Addr(@socket.IpAddr::v4(0U), 0))
+  let port = listener.local_addr().port
   @async.with_task_group() <| group => {
     group.spawn_bg(allow_failure=true, () => {
-      let (tcp, _addr) = listener.accept()
+      let tcp = listener.accept()
       defer tcp.close()
       let conn = server_acc.accept(reader=tcp, writer=tcp)
       defer conn.close()
@@ -144,7 +144,7 @@ async test "tls insecure client skips verification" {
       // Wait for the client's close_notify: a clean TLS EOF.
       let buf = FixedArray::make(512, b'\x00')
       for ;; {
-        let n = conn.read(buf)
+        let n = conn.read_into(buf.mut_view())
         if n == 0 {
           break
         }
@@ -165,7 +165,7 @@ async test "tls insecure client skips verification" {
     assert_true(conn.shutdown())
     let buf = FixedArray::make(512, b'\x00')
     for ;; {
-      let n = conn.read(buf)
+      let n = conn.read_into(buf.mut_view())
       if n == 0 {
         break
       }
@@ -222,8 +222,8 @@ async fn assert_no_tls_object_leak(baseline : (Int32, Int32)) -> Unit {
 ///|
 async test "tls leak probe" {
   let baseline = tls_object_baseline()
-  let cert = @fs.read_file("testdata/tls/server_cert.pem").binary()
-  let key = @fs.read_file("testdata/tls/server_key.pem").binary()
+  let cert = @fs.read_binary("testdata/tls/server_cert.pem")
+  let key = @fs.read_binary("testdata/tls/server_key.pem")
   // Failed creation must not leak either.
   try @tls.TlsAcceptor::new_server(cert, key, passphrase=b"nope") catch {
     _ => ()
@@ -232,11 +232,11 @@ async test "tls leak probe" {
   }
   let server_acc = @tls.TlsAcceptor::new_server(cert, key)
   let client_acc = @tls.TlsAcceptor::new_client(ca=cert)
-  let listener = @socket.TcpServer(@socket.Addr::new(0, 0))
-  let port = listener.addr.port()
+  let listener = @socket.TcpServer(@socket.Addr(@socket.IpAddr::v4(0U), 0))
+  let port = listener.local_addr().port
   @async.with_task_group() <| group => {
     group.spawn_bg(() => {
-      let (tcp, _addr) = listener.accept()
+      let tcp = listener.accept()
       defer tcp.close()
       let conn = server_acc.accept(reader=tcp, writer=tcp)
       defer conn.close()
@@ -245,7 +245,7 @@ async test "tls leak probe" {
       conn.write(b"pong")
       let buf = FixedArray::make(512, b'\x00')
       for ;; {
-        let n = conn.read(buf)
+        let n = conn.read_into(buf.mut_view())
         if n == 0 {
           break
         }
@@ -266,7 +266,7 @@ async test "tls leak probe" {
     assert_true(conn.shutdown())
     let buf = FixedArray::make(512, b'\x00')
     for ;; {
-      let n = conn.read(buf)
+      let n = conn.read_into(buf.mut_view())
       if n == 0 {
         break
       }

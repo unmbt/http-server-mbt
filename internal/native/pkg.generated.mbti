@@ -1,11 +1,10 @@
-// Generated using `moon info`, DON'T EDIT IT
+// Generated file, DON'T EDIT IT
 package "unmbt/http-server-mbt/internal/native"
 
 import {
-  "moonbitlang/async",
-  "moonbitlang/async/cond_var",
-  "moonbitlang/async/pipe",
-  "moonbitlang/async/types",
+  "moonbitlang/core/async/cond_var",
+  "moonbitlang/core/async/raw_fd",
+  "moonbitlang/core/async/types",
 }
 
 // Values
@@ -40,6 +39,13 @@ pub suberror NativeError {
 }
 
 // Types and methods
+pub struct DirEntry {
+  name : String
+  kind : Int32
+  size : Int64
+  mtime : Int64
+}
+
 pub struct File {
   runtime : Runtime
   handle : Handle
@@ -54,7 +60,8 @@ pub struct File {
   // private fields
 }
 pub async fn File::check(Self) -> Unit
-pub async fn File::close(Self) -> Unit
+pub async fn File::close(Self) -> Unit nocancel
+pub async fn File::list_entries(Self, String, Int64, show_dotfiles? : Bool) -> (Array[DirEntry], Int32)
 pub async fn File::names(Self, Int64) -> (Array[String], Int32)
 pub async fn File::open(Self, String) -> Self
 pub async fn File::read(Self, Int64, Int32) -> Bytes
@@ -66,9 +73,9 @@ type Pool
 
 pub struct Runtime {
   pool : Pool
-  reader : @pipe.PipeRead
-  writer : @pipe.PipeWrite
-  gate : @async.Mutex
+  reader : @raw_fd.RawFdStream
+  notify : @cond_var.Cond
+  mut reading_pipe : Bool
   idle : @cond_var.Cond
   mut active : Int32
   mut closing : Bool
@@ -76,8 +83,8 @@ pub struct Runtime {
   mut next_id : Int32
   // private fields
 }
-pub async fn Runtime::close(Self) -> Unit
-pub fn Runtime::new(workers~ : Int32, capacity~ : Int32, body_bytes? : Int32, directory_bytes? : Int32, connections? : Int32, backend? : String) -> Self raise
+pub async fn Runtime::close(Self) -> Unit nocancel
+pub async fn Runtime::new(workers~ : Int32, capacity~ : Int32, body_bytes? : Int32, directory_bytes? : Int32, connections? : Int32, backend? : String) -> Self
 pub async fn Runtime::open_root(Self, String) -> File
 pub fn Runtime::release(Self, directory~ : Bool, Int32) -> Unit
 pub fn Runtime::reserve(Self, directory~ : Bool, Int32) -> Unit raise

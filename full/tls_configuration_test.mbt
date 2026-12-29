@@ -134,7 +134,9 @@ async test "TLS configuration: preflight failure leaves port unopened in full" {
   // Verify connect fails
   let mut connect_failed = false
   try {
-    let conn = @socket.Tcp::connect(@socket.Addr::new(0x7F000001, test_port))
+    let conn = @socket.Tcp::connect(
+      @socket.Addr(@socket.IpAddr::v4(0x7F000001U), test_port.to_uint16()),
+    )
     conn.close()
   } catch {
     _ => connect_failed = true
@@ -143,10 +145,10 @@ async test "TLS configuration: preflight failure leaves port unopened in full" {
 
   // Verify test_port is cleanly available for binding
   let probe = @socket.TcpServer(
-    @socket.Addr::new(0x7F000001, test_port),
+    @socket.Addr(@socket.IpAddr::v4(0x7F000001U), test_port.to_uint16()),
     reuse_addr=false,
   )
-  assert_eq(probe.addr.port(), test_port)
+  assert_eq(probe.local_addr().port.to_int(), test_port)
   probe.close()
 }
 
@@ -219,7 +221,7 @@ async test "TLS configuration: end-to-end HTTPS serving with encrypted key and v
   }
   @full.with_server_at(config, 0, async fn(server) {
     defer server.stop()
-    let port = server.port()
+    let port = server.port().to_uint16()
     let client_acc = @tls.TlsAcceptor::new_client(insecure=true)
     defer client_acc.close()
     let client_tcp = @socket.Tcp::connect_to_host("127.0.0.1", port~)
@@ -231,10 +233,10 @@ async test "TLS configuration: end-to-end HTTPS serving with encrypted key and v
     )
     defer conn.close()
     conn.write(
-      "GET /hello.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+      b"GET /hello.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
     )
-    let headers_part = match conn.read_until("\r\n\r\n") {
-      Some(s) => s
+    let headers_part = match conn.read_until(b"\r\n\r\n") {
+      Some(s) => @utf8.decode_lossy(s)
       None => abort("no headers received")
     }
     assert_true(headers_part.contains("200 OK"))
@@ -253,7 +255,7 @@ async test "TLS configuration: HTTPS serving HEAD, 404, and Range requests" {
   }
   @full.with_server_at(config, 0, async fn(server) {
     defer server.stop()
-    let port = server.port()
+    let port = server.port().to_uint16()
 
     // 1. HEAD request
     let client_acc = @tls.TlsAcceptor::new_client(insecure=true)
@@ -263,10 +265,10 @@ async test "TLS configuration: HTTPS serving HEAD, 404, and Range requests" {
     let conn1 = client_acc.connect("localhost", reader=tcp1, writer=tcp1)
     defer conn1.close()
     conn1.write(
-      "HEAD /hello.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+      b"HEAD /hello.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
     )
-    let h1 = match conn1.read_until("\r\n\r\n") {
-      Some(s) => s
+    let h1 = match conn1.read_until(b"\r\n\r\n") {
+      Some(s) => @utf8.decode_lossy(s)
       None => abort("no headers for HEAD")
     }
     assert_true(h1.contains("200 OK"))
@@ -279,10 +281,10 @@ async test "TLS configuration: HTTPS serving HEAD, 404, and Range requests" {
     let conn2 = client_acc.connect("localhost", reader=tcp2, writer=tcp2)
     defer conn2.close()
     conn2.write(
-      "GET /nonexistent_ch2.html HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+      b"GET /nonexistent_ch2.html HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
     )
-    let h2 = match conn2.read_until("\r\n\r\n") {
-      Some(s) => s
+    let h2 = match conn2.read_until(b"\r\n\r\n") {
+      Some(s) => @utf8.decode_lossy(s)
       None => abort("no headers for 404")
     }
     assert_true(h2.contains("404 Not Found"))
@@ -294,10 +296,10 @@ async test "TLS configuration: HTTPS serving HEAD, 404, and Range requests" {
     let conn3 = client_acc.connect("localhost", reader=tcp3, writer=tcp3)
     defer conn3.close()
     conn3.write(
-      "GET /hello.txt HTTP/1.1\r\nHost: localhost\r\nRange: bytes=6-12\r\nConnection: close\r\n\r\n",
+      b"GET /hello.txt HTTP/1.1\r\nHost: localhost\r\nRange: bytes=6-12\r\nConnection: close\r\n\r\n",
     )
-    let h3 = match conn3.read_until("\r\n\r\n") {
-      Some(s) => s
+    let h3 = match conn3.read_until(b"\r\n\r\n") {
+      Some(s) => @utf8.decode_lossy(s)
       None => abort("no headers for Range")
     }
     assert_true(h3.contains("206 Partial Content"))
@@ -316,7 +318,7 @@ async test "TLS configuration: concurrent HTTPS requests under TLS" {
   }
   @full.with_server_at(config, 0, async fn(server) {
     defer server.stop()
-    let port = server.port()
+    let port = server.port().to_uint16()
     let client_acc = @tls.TlsAcceptor::new_client(insecure=true)
     defer client_acc.close()
 
@@ -328,10 +330,10 @@ async test "TLS configuration: concurrent HTTPS requests under TLS" {
           let conn = client_acc.connect("localhost", reader=tcp, writer=tcp)
           defer conn.close()
           conn.write(
-            "GET /hello.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+            b"GET /hello.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
           )
-          let headers = match conn.read_until("\r\n\r\n") {
-            Some(s) => s
+          let headers = match conn.read_until(b"\r\n\r\n") {
+            Some(s) => @utf8.decode_lossy(s)
             None => abort("no headers received in concurrent task")
           }
           assert_true(headers.contains("200 OK"))

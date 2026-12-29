@@ -8,6 +8,7 @@ component: Thin omits TLS and the Mozilla trust store.
 
 | Component | Source / version | License and scope |
 |---|---|---|
+| unmbt/cac | https://github.com/unmbt/cac, 0.1.3 | MIT; CLI argument parsing (`cmd/common` only; zero third-party dependencies) |
 | moonbitlang/async | https://github.com/moonbitlang/async, 0.22.7 | Apache-2.0; Native async I/O |
 | MoonBit core and Native runtime | Actual compiler installation recorded in BUILD-PROVENANCE.txt | Apache-2.0, plus core NOTICE; standard library/runtime incorporated into binaries |
 | simdutf | https://github.com/simdutf/simdutf; object supplied by the MoonBit toolchain | MIT option; notice text pinned separately in third_party/PROVENANCE.md |

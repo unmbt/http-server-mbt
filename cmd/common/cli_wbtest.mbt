@@ -569,3 +569,136 @@ test "N-12 Full trust flags are explicit and rejected by Thin" {
   }
   assert_true(parse_cli(args[:], thin=true) is Err(_))
 }
+
+///|
+test "cli: cac hyphenated cache forms and missing value" {
+  match parse_cli(["-c=-1"]) {
+    Ok(Run(config, _)) => {
+      assert_eq(config.cache_seconds, -1)
+      assert_eq(config.cache_control, None)
+    }
+    _ => fail("expected -c=-1 to parse as -1")
+  }
+  match parse_cli(["--cache=-1"]) {
+    Ok(Run(config, _)) => {
+      assert_eq(config.cache_seconds, -1)
+      assert_eq(config.cache_control, None)
+    }
+    _ => fail("expected --cache=-1 to parse as -1")
+  }
+  match parse_cli(["--cache", "-1"]) {
+    Ok(Run(config, _)) => {
+      assert_eq(config.cache_seconds, -1)
+      assert_eq(config.cache_control, None)
+    }
+    _ => fail("expected --cache -1 to parse as -1")
+  }
+  assert_true(parse_cli(["--cache", "-2"]) is Err(_))
+  assert_true(parse_cli(["-c=-2"]) is Err(_))
+  assert_true(parse_cli(["-c"]) is Err(_))
+  assert_true(parse_cli(["-c", "--"]) is Err(_))
+}
+
+///|
+test "cli: cac combined short flags and repeated flags" {
+  match parse_cli(["-ls", "serve_dir"]) {
+    Ok(Run(config, _)) => {
+      assert_eq(config.log_ip, true)
+      assert_eq(config.silent, true)
+      assert_eq(config.root, "serve_dir")
+    }
+    _ => fail("expected -ls serve_dir to set log_ip, silent, and root")
+  }
+  match parse_cli(["-gb"]) {
+    Ok(Run(config, _)) => {
+      assert_eq(config.gzip, true)
+      assert_eq(config.brotli, true)
+    }
+    _ => fail("expected -gb to set gzip and brotli")
+  }
+  match parse_cli(["-s", "-s"]) {
+    Ok(Run(config, _)) => assert_eq(config.silent, true)
+    _ => fail("expected repeated -s to stay silent=true")
+  }
+  match parse_cli(["-p", "8000", "-p", "9000"]) {
+    Ok(Run(config, port)) => {
+      assert_eq(port, 9000)
+      assert_eq(config.port, 9000)
+    }
+    _ => fail("expected repeated -p to use last value")
+  }
+}
+
+///|
+test "cli: cac env fallbacks for PORT and TLS_KEY_PASSPHRASE" {
+  let with_port : Map[String, String] = { "PORT": "9091" }
+  match parse_cli_with_env([], name => with_port.get(name)) {
+    Ok(Run(config, port)) => {
+      assert_eq(port, 9091)
+      assert_eq(config.port, 9091)
+    }
+    _ => fail("expected PORT env fallback")
+  }
+  // CLI -p overrides PORT env var
+  match parse_cli_with_env(["-p", "3030"], name => with_port.get(name)) {
+    Ok(Run(config, port)) => {
+      assert_eq(port, 3030)
+      assert_eq(config.port, 3030)
+    }
+    _ => fail("expected CLI -p to override PORT env")
+  }
+  // Explicit empty CLI -p is still rejected even when PORT env var is set
+  assert_true(
+    parse_cli_with_env(["-p", ""], name => with_port.get(name)) is Err(_),
+  )
+  // Empty PORT env var is ignored and falls back to 8080
+  let empty_port : Map[String, String] = { "PORT": "" }
+  match parse_cli_with_env([], name => empty_port.get(name)) {
+    Ok(Run(_, port)) => assert_eq(port, 8080)
+    _ => fail("expected empty PORT env to fall back to 8080")
+  }
+  // TLS_KEY_PASSPHRASE env var fallback and CLI precedence
+  let with_pass : Map[String, String] = { "TLS_KEY_PASSPHRASE": "env-secret" }
+  match
+    parse_cli_with_env(["--cert", "c.pem", "--key", "k.pem"], name => {
+      with_pass.get(name)
+    }) {
+    Ok(Run(config, _)) => assert_eq(config.key_passphrase, Some("env-secret"))
+    _ => fail("expected TLS_KEY_PASSPHRASE env fallback")
+  }
+  match
+    parse_cli_with_env(
+      ["--cert", "c.pem", "--key", "k.pem", "--key-passphrase", "cli-secret"],
+      name => with_pass.get(name),
+    ) {
+    Ok(Run(config, _)) => assert_eq(config.key_passphrase, Some("cli-secret"))
+    _ => fail("expected CLI --key-passphrase to override env")
+  }
+  // TLS_KEY_PASSPHRASE in ambient env does not break thin mode without TLS CLI flags
+  match parse_cli_with_env([], thin=true, name => with_pass.get(name)) {
+    Ok(Run(config, _)) => assert_eq(config.key_passphrase, None)
+    _ => fail("expected ambient TLS_KEY_PASSPHRASE not to fail thin mode")
+  }
+}
+
+///|
+test "cli: cac double-dash separator and build_command help" {
+  match parse_cli(["-c", "-1", "--", "-c", "-2"]) {
+    Ok(Run(config, _)) => assert_eq(config.cache_seconds, -1)
+    _ => fail("expected -c -1 before -- and ignored args after --")
+  }
+  match parse_cli(["-p", "8081", "--", "-c", "-1"]) {
+    Ok(Run(config, port)) => {
+      assert_eq(port, 8081)
+      assert_eq(config.cache_seconds, 3600)
+    }
+    _ => fail("expected args after -- not to be parsed as cache option")
+  }
+  assert_true(build_command().render_help().contains("http-server-mbt"))
+  assert_true(build_command().render_help().contains("Usage:"))
+  assert_true(
+    build_command(thin=true).render_help().contains("http-server-mbt-thin"),
+  )
+  assert_true(parse_cli([""]) is Err(_))
+  assert_true(parse_cli(["", "dir2"]) is Err(_))
+}

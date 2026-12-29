@@ -1,9 +1,9 @@
-// Generated using `moon info`, DON'T EDIT IT
+// Generated file, DON'T EDIT IT
 package "unmbt/http-server-mbt/tls"
 
 import {
-  "moonbitlang/async",
-  "moonbitlang/async/io",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/io",
   "moonbitlang/core/debug",
 }
 
@@ -32,41 +32,46 @@ pub struct TlsAcceptor {
   obj : AcceptorObj
   mut closed : Bool
 }
-pub async fn TlsAcceptor::accept(Self, reader~ : &@io.Reader, writer~ : &@io.Writer) -> TlsConn
+pub async fn TlsAcceptor::accept(Self, reader~ : &@io.BinaryReader, writer~ : &@io.BinaryWriter) -> TlsConn
 pub fn TlsAcceptor::close(Self) -> Unit
-pub async fn TlsAcceptor::connect(Self, String, reader~ : &@io.Reader, writer~ : &@io.Writer) -> TlsConn
+pub async fn TlsAcceptor::connect(Self, String, reader~ : &@io.BinaryReader, writer~ : &@io.BinaryWriter) -> TlsConn
 pub fn TlsAcceptor::new_client(ca? : Bytes, insecure? : Bool) -> Self raise TlsError
 pub fn TlsAcceptor::new_server(Bytes, Bytes, passphrase? : Bytes) -> Self raise TlsError
 
 pub struct TlsConn {
   handle : Int64
   obj : ConnObj
-  reader : &@io.Reader
-  writer : &@io.Writer
-  rb : @io.ReaderBuffer
+  reader : &@io.BinaryReader
+  writer : &@io.BinaryWriter
+  reader_ctrl : @io.BinaryReaderController
+  writer_ctrl : @io.BinaryWriterController
   in_scratch : FixedArray[Byte]
   out_scratch : FixedArray[Byte]
   input_gate : @async.Mutex
   output_gate : @async.Mutex
   mut closed : Bool
 }
-pub async fn TlsConn::_direct_read(Self, FixedArray[Byte], offset~ : Int32, max_len~ : Int32) -> Int32
-pub fn TlsConn::_get_internal_buffer(Self) -> @io.ReaderBuffer
 pub fn TlsConn::close(Self) -> Unit
-pub async fn TlsConn::drop(Self, Int32) -> Int32
+pub async fn TlsConn::drop_all(Self) -> Int64 raise @io.ReaderError
+pub async fn TlsConn::drop_exactly(Self, Int32) -> Unit raise @io.ReaderError
+pub async fn TlsConn::flush_partial_data(Self) -> Unit
 pub fn TlsConn::is_closed(Self) -> Bool
-pub async fn TlsConn::read(Self, FixedArray[Byte], offset? : Int32, max_len? : Int32) -> Int32
-pub async fn TlsConn::read_all(Self) -> &@io.Data
-pub async fn TlsConn::read_exactly(Self, Int32) -> Bytes
-pub async fn TlsConn::read_some(Self, max_len? : Int32) -> Bytes?
-pub async fn TlsConn::read_until(Self, StringView) -> String?
+pub async fn TlsConn::peek(Self) -> BytesView? raise @io.ReaderError
+pub async fn TlsConn::peek_at_least(Self, Int32) -> BytesView raise @io.ReaderError
+pub async fn TlsConn::peek_exactly(Self, Int32) -> BytesView raise @io.ReaderError
+pub async fn TlsConn::peek_until(Self, BytesView, include_delimiter? : Bool) -> BytesView? raise @io.ReaderError
+pub async fn TlsConn::read(Self) -> Bytes? raise @io.ReaderError
+pub async fn TlsConn::read_all(Self) -> Bytes raise @io.ReaderError
+pub async fn TlsConn::read_at_least(Self, Int32) -> Bytes raise @io.ReaderError
+pub async fn TlsConn::read_exactly(Self, Int32) -> Bytes raise @io.ReaderError
+pub async fn TlsConn::read_into(Self, MutArrayView[Byte]) -> Int32 raise @io.ReaderError
+pub async fn TlsConn::read_until(Self, BytesView, include_delimiter? : Bool) -> Bytes? raise @io.ReaderError
 pub async fn TlsConn::shutdown(Self) -> Bool
 pub async fn TlsConn::shutdown_write(Self) -> Bool
-pub async fn TlsConn::write(Self, &@io.Data) -> Unit
-pub async fn TlsConn::write_once(Self, Bytes, offset~ : Int32, len~ : Int32) -> Int32
-pub async fn TlsConn::write_reader(Self, &@io.Reader) -> Unit
-pub impl @io.Reader for TlsConn
-pub impl @io.Writer for TlsConn
+pub async fn TlsConn::write(Self, BytesView) -> Unit raise @io.WriterError
+pub async fn TlsConn::write_reader(Self, &@io.BinaryReader) -> Unit
+pub impl @io.BinaryReader for TlsConn
+pub impl @io.BinaryWriter for TlsConn
 
 // Type aliases
 

@@ -36,17 +36,21 @@ async test "server acceptor: explicit PlainAcceptor injection serves static requ
 
 ///|
 async test "server acceptor: PlainAcceptor exposes raw_fd and raw_tcp enabling TransmitFile" {
-  let listener = @socket.TcpServer(@socket.Addr::new(0x7F000001, 0))
-  let port = listener.addr.port()
+  let listener = @socket.TcpServer(
+    @socket.Addr(@socket.IpAddr::v4(0x7F000001U), 0),
+  )
+  let port = listener.local_addr().port
   @async.with_task_group() <| group => {
     group.spawn_bg(() => {
-      let (server_tcp, _) = listener.accept()
+      let server_tcp = listener.accept()
       let transport = @server.Transport::plain(server_tcp)
       assert_true(transport.raw_fd is Some(_))
       assert_true(transport.raw_tcp is Some(_))
       transport.close()
     })
-    let client_tcp = @socket.Tcp::connect(@socket.Addr::new(0x7F000001, port))
+    let client_tcp = @socket.Tcp::connect(
+      @socket.Addr(@socket.IpAddr::v4(0x7F000001U), port),
+    )
     defer client_tcp.close()
     defer listener.close()
     @async.sleep(50)

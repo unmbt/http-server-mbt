@@ -10,7 +10,7 @@
  * - All FFI calls run on the single async event-loop thread; no locking.
  * - Byte buffers passed from MoonBit (`Bytes` / `FixedArray[Byte]`) are
  *   borrowed for the duration of the call only; the bridge never stores them.
- * - Socket syscalls stay in MoonBit (moonbitlang/async). MbedTLS talks to two
+ * - Socket syscalls stay in MoonBit (moonbitlang/core/async). MbedTLS talks to two
  *   bounded ciphertext rings owned by the connection; the MoonBit transport
  *   feeds the input ring from the socket and drains the output ring to it,
  *   mapping MBEDTLS_ERR_SSL_WANT_READ/WRITE to async waits (D-05).

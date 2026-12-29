@@ -101,71 +101,73 @@ pub fn if_none_match_matches(
 }
 
 ///|
-/// Pure HTTP date formatter generating RFC 7231 IMF-fixdate:
-/// "Sun, 06 Nov 1994 08:49:37 GMT"
-pub fn format_http_date(epoch_sec : Int64) -> String {
-  let days_since_epoch = (epoch_sec / 86400L).to_int()
+/// O(1) proleptic Gregorian calendar conversion (Howard Hinnant):
+/// days since 1970-01-01 -> `(year, month 1..12, day 1..31)`.
+pub fn civil_from_days(days_since_epoch : Int64) -> (Int32, Int32, Int32) {
+  let z = days_since_epoch + 719468L
+  let era = (if z >= 0L { z } else { z - 146096L }) / 146097L
+  let doe = z - era * 146097L
+  let yoe = (doe - doe / 1460L + doe / 36524L - doe / 146096L) / 365L
+  let y = yoe + era * 400L
+  let doy = doe - (365L * yoe + yoe / 4L - yoe / 100L)
+  let mp = (5L * doy + 2L) / 153L
+  let d = doy - (153L * mp + 2L) / 5L + 1L
+  let m = mp + (if mp < 10L { 3L } else { -9L })
+  let year = y + (if m <= 2L { 1L } else { 0L })
+  (year.to_int(), m.to_int(), d.to_int())
+}
+
+///|
+/// O(1) proleptic Gregorian calendar conversion (Howard Hinnant):
+/// `(year, month 1..12, day 1..31)` -> days since 1970-01-01.
+pub fn days_from_civil(year : Int32, month : Int32, day : Int32) -> Int64 {
+  let y = year.to_int64() - (if month <= 2 { 1L } else { 0L })
+  let era = (if y >= 0L { y } else { y - 399L }) / 400L
+  let yoe = y - era * 400L
+  let m = month.to_int64()
+  let doy = (153L * (m + (if m > 2L { -3L } else { 9L })) + 2L) / 5L +
+    day.to_int64() -
+    1L
+  let doe = yoe * 365L + yoe / 4L - yoe / 100L + doy
+  era * 146097L + doe - 719468L
+}
+
+///|
+/// Decompose UTC epoch seconds into
+/// `(year, month 1..12, day 1..31, hour, minute, second, weekday 0=Sun..6=Sat)`.
+pub fn utc_parts_from_epoch(
+  epoch_sec : Int64,
+) -> (Int32, Int32, Int32, Int32, Int32, Int32, Int32) {
+  let mut days = epoch_sec / 86400L
   let mut rem_sec = (epoch_sec % 86400L).to_int()
   if rem_sec < 0 {
     rem_sec = rem_sec + 86400
+    days = days - 1L
   }
   let hour = rem_sec / 3600
   let minute = rem_sec % 3600 / 60
   let second = rem_sec % 60
-
-  let mut day_of_week = (4 + days_since_epoch) % 7
+  let mut day_of_week = ((4L + days) % 7L).to_int()
   if day_of_week < 0 {
     day_of_week = day_of_week + 7
   }
+  let (year, month, day) = civil_from_days(days)
+  (year, month, day, hour, minute, second, day_of_week)
+}
+
+///|
+/// Pure HTTP date formatter generating RFC 7231 IMF-fixdate:
+/// "Sun, 06 Nov 1994 08:49:37 GMT"
+pub fn format_http_date(epoch_sec : Int64) -> String {
+  let (y, m, day, hour, minute, second, day_of_week) = utc_parts_from_epoch(
+    epoch_sec,
+  )
   let wkdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
   let months = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov",
     "Dec",
   ]
-
-  let mut y = 1970
-  let mut d = days_since_epoch
-  if d >= 0 {
-    while true {
-      let leap = is_leap_year(y)
-      let days_in_year = if leap { 366 } else { 365 }
-      if d < days_in_year {
-        break
-      }
-      d = d - days_in_year
-      y = y + 1
-    }
-  } else {
-    while d < 0 {
-      y = y - 1
-      let leap = is_leap_year(y)
-      let days_in_year = if leap { 366 } else { 365 }
-      d = d + days_in_year
-    }
-  }
-
-  let leap = is_leap_year(y)
-  let month_days = if leap {
-    [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
-  } else {
-    [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
-  }
-  let mut m = 0
-  while m < 12 {
-    if d < month_days[m] {
-      break
-    }
-    d = d - month_days[m]
-    m = m + 1
-  }
-  let day = d + 1
-
-  "\{wkdays[day_of_week]}, \{pad2(day)} \{months[m]} \{y} \{pad2(hour)}:\{pad2(minute)}:\{pad2(second)} GMT"
-}
-
-///|
-fn is_leap_year(y : Int32) -> Bool {
-  (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+  "\{wkdays[day_of_week]}, \{pad2(day)} \{months[m - 1]} \{y} \{pad2(hour)}:\{pad2(minute)}:\{pad2(second)} GMT"
 }
 
 ///|
@@ -215,20 +217,7 @@ pub fn parse_http_date(date_str : String) -> Int64? {
     return None
   }
 
-  let mut days = 0L
-  for cur_y in 1970..<y {
-    days = days + (if is_leap_year(cur_y) { 366L } else { 365L })
-  }
-  let leap = is_leap_year(y)
-  let month_days = if leap {
-    [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
-  } else {
-    [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
-  }
-  for cur_m in 0..<(m - 1) {
-    days = days + month_days[cur_m].to_int64()
-  }
-  days = days + (d - 1).to_int64()
+  let days = days_from_civil(y, m, d)
   let epoch_sec = days * 86400L +
     hh.to_int64() * 3600L +
     mm.to_int64() * 60L +
@@ -322,17 +311,17 @@ fn extract_date_fields(
 
 ///|
 fn parse_int(s : String) -> Int32? {
-  let mut n = 0
-  if s.length() == 0 {
+  if s.is_empty() {
     return None
   }
   for c in s {
     if c < '0' || c > '9' {
       return None
     }
-    n = n * 10 + (c.to_int() - '0'.to_int())
   }
-  Some(n)
+  Some(@string.parse_int(s, radix=10)) catch {
+    _ => None
+  }
 }
 
 ///|

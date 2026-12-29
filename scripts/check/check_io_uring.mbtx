@@ -1,7 +1,7 @@
 ----
 import {
-  "moonbitlang/async@0.22.7",
-  "moonbitlang/async@0.22.7/shell",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/process",
 }
 ----
 
@@ -29,9 +29,14 @@ async fn main {
     "--warmup",
     "1",
   ]
-  let auto = @shell.Cmd("moon", [..common, "--io-backend", "auto"]).output()
-  auto.check()
-  let output = auto.stdout()
+  let auto = @process.run(
+    "moon",
+    [..common, "--io-backend", "auto"],
+    stdout=Collect,
+    stderr=Collect,
+    accepted_exit_code=code => code == 0,
+  )
+  let output = auto.stdout_text()
   if !output.contains("backend=auto") ||
     !output.contains("backend_selected=") ||
     !output.contains("bytes=42") ||
@@ -46,16 +51,18 @@ async fn main {
   } else if !output.contains("backend_selected=platform") {
     fail("auto benchmark did not fall back to the platform backend")
   }
-  let forced = @shell.Cmd(
+  let forced = @process.run(
     "moon",
     [..common, "--io-backend", "io_uring"],
-  ).output()
+    stdout=Collect,
+    stderr=Collect,
+  )
   if output.contains("io_uring_available=true") {
-    forced.check()
-    if !forced.stdout().contains("backend=io_uring") {
+    assert_eq(forced.exit_code, 0)
+    if !forced.stdout_text().contains("backend=io_uring") {
       fail("available io_uring backend did not run the forced benchmark")
     }
-  } else if forced.exit_code() == 0 {
+  } else if forced.exit_code == 0 {
     fail("forced io_uring unexpectedly succeeded without the capability probe")
   } else {
     println("io_uring unavailable: explicit backend rejected before engine startup")

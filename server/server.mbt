@@ -11,9 +11,7 @@ pub struct Server {
   mut task : @async.Task[Unit]?
   mut accept_task : @async.Task[Unit]?
   active_requests : Ref[Int32]
-  priv connections : Ref[Map[@types.Fd, @socket.Tcp]]
-  priv connection_active : Ref[Map[@types.Fd, Bool]]
-  priv client_tasks : Ref[Map[@types.Fd, @async.Task[Unit]]]
+  priv loop_state : @http_loop.LoopState
 }
 
 ///|
@@ -134,8 +132,12 @@ pub async fn with_server_at_with_connector(
   // SO_REUSEADDR on Linux/macOS so an immediate re-bind after stop succeeds
   // through TIME_WAIT (Windows ignores this flag; libuv in the original
   // http-server enables it by default). See D-05 platform parity.
-  let listener = @socket.TcpServer(@socket.Addr::new(0, port), reuse_addr=true)
+  let listener = @socket.TcpServer(
+    @socket.Addr(@socket.IpAddr::v4(0U), port.to_uint16()),
+    reuse_addr=true,
+  )
   let proxy_rules = load_proxy_rules(config.proxy_config)
+  let loop_state = @http_loop.LoopState::new(listener, engine, config)
   let server : Server = {
     inner: listener,
     engine,
@@ -143,75 +145,24 @@ pub async fn with_server_at_with_connector(
     acceptor: effective_acceptor,
     upstream_connector: effective_connector,
     proxy_rules,
-    stopped: { val: false, },
+    stopped: loop_state.stopped,
     task: None,
     accept_task: None,
-    active_requests: { val: 0, },
-    connections: { val: Map([]), },
-    connection_active: { val: Map([]), },
-    client_tasks: { val: Map([]), },
+    active_requests: loop_state.active_requests,
+    loop_state,
   }
-  defer listener.close()
-  @async.with_task_group() <| group => {
-    let server_task = group.spawn(allow_failure=true, () => {
-      @async.with_task_group() <| clients => {
-        let accepting = clients.spawn(allow_failure=true, () => {
-          defer listener.close()
-          while !server.stopped.val {
-            // Pause while the shared owner is full. Concurrent listeners may
-            // already have an accept pending: recheck atomically before
-            // allocating any protocol/TLS state and close excess sockets.
-            if !@native.connection_available() {
-              @async.sleep(10)
-              continue
-            }
-            let (tcp, _) = listener.accept()
-            if server.stopped.val {
-              tcp.close()
-              break
-            }
-            if !@native.try_acquire_connection() {
-              tcp.close()
-              continue
-            }
-            let fd = tcp.fd()
-            server.connections.val[fd] = tcp
-            server.connection_active.val[fd] = false
-            let client_task = clients.spawn(allow_failure=true, () => {
-              defer server.connections.val.remove(fd)
-              defer server.connection_active.val.remove(fd)
-              defer server.client_tasks.val.remove(fd)
-              defer @native.release_connection()
-              defer tcp.close()
-              handle_connection(server, tcp)
-            })
-            server.client_tasks.val[fd] = client_task
-          }
-        })
-        server.accept_task = Some(accepting)
-      }
-    })
-    server.task = Some(server_task)
-    defer {
-      server.stop()
-      server_task.cancel()
-    }
-    let action_res = Ok(action(server)) catch { err => Err(err) }
-    server.stop_and_drain()
-    server_task.cancel()
-    match action_res {
-      Ok(_) => ()
-      Err(err) => raise err
-    }
-  }
+  loop_state.run(
+    async fn(tcp) { handle_connection(server, tcp) },
+    async fn() { action(server) },
+    on_server_task=fn(t) { server.task = Some(t) },
+    on_accept_task=fn(t) { server.accept_task = Some(t) },
+  )
 }
 
 ///|
 /// Stop accepting new connections.
 pub fn Server::stop(self : Server) -> Unit {
-  if !self.stopped.val {
-    self.stopped.val = true
-  }
+  self.loop_state.stop()
 }
 
 ///|
@@ -220,49 +171,7 @@ pub async fn Server::stop_and_drain(
   self : Server,
   timeout_ms~ : Int32 = 5000,
 ) -> Unit {
-  self.stop()
-  @async.protect_from_cancel(() => {
-    let mut waited = 0
-    let step = 10
-    while self.active_requests.val > 0 && waited < timeout_ms {
-      @async.sleep(step)
-      waited += step
-    }
-  })
-  @async.protect_from_cancel(() => {
-    // Requests that did not finish before the drain deadline must be
-    // interrupted so the client task group can terminate deterministically.
-    // Wake a platform accept that is already suspended. Closing the listening
-    // handle alone cannot resume every native backend, while a loopback
-    // connection completes the pending accept and lets the stopped loop exit.
-    try {
-      let wake = @socket.Tcp::connect(
-        @socket.Addr::new(0x7F000001, self.inner.addr.port()),
-      )
-      wake.close()
-    } catch {
-      _ => ()
-    }
-    // Let the accept completion run before propagating cancellation.  The
-    // 0.22 event loop schedules the AcceptEx/epoll completion on the next
-    // tick; cancelling immediately can leave that task waiting forever.
-    if self.accept_task is Some(task) {
-      task.cancel()
-    }
-    if self.task is Some(t) {
-      t.cancel()
-    }
-    for _, task in self.client_tasks.val {
-      task.cancel()
-    }
-    @async.pause()
-    self.inner.close()
-    @async.pause()
-    if self.task is Some(t) {
-      ignore(t.wait() catch { _ => () })
-    }
-    self.engine.close()
-  })
+  self.loop_state.stop_and_drain(timeout_ms~)
 }
 
 ///|
@@ -280,15 +189,15 @@ pub fn Server::engine(self : Server) -> @root.StaticEngine {
 ///|
 /// Return the actual bound TCP port.
 pub fn Server::port(self : Server) -> Int32 {
-  self.inner.addr.port()
+  self.inner.local_addr().port.to_int()
 }
 
 ///|
 /// A bidirectional stream connection with optional raw socket handles
 /// for platform zero-copy acceleration and protocol upgrade.
 pub struct Transport {
-  reader : &@io.Reader
-  writer : &@io.Writer
+  reader : &@io.BinaryReader
+  writer : &@io.BinaryWriter
   raw_fd : @types.Fd?
   raw_tcp : @socket.Tcp?
   close_fn : () -> Unit
@@ -312,8 +221,8 @@ pub fn Transport::plain(tcp : @socket.Tcp) -> Transport {
 /// Create a custom or encrypted transport (TLS, proxy stream, memory buffer).
 /// Zero-copy TransmitFile is automatically bypassed, taking the bounded-buffer path.
 pub fn Transport::custom(
-  reader : &@io.Reader,
-  writer : &@io.Writer,
+  reader : &@io.BinaryReader,
+  writer : &@io.BinaryWriter,
   close_fn~ : () -> Unit,
   raw_fd? : @types.Fd,
   raw_tcp? : @socket.Tcp,
@@ -340,7 +249,7 @@ pub fn Transport::close(self : Transport) -> Unit {
 ///|
 /// Write a data chunk to the transport writer. Returns false on failure so the
 /// caller can tear the connection down.
-pub async fn Transport::send(self : Transport, data : &@io.Data) -> Bool {
+pub async fn Transport::send(self : Transport, data : BytesView) -> Bool {
   try {
     self.writer.write(data)
     true
@@ -389,7 +298,10 @@ pub impl UpstreamConnector for PlainUpstreamConnector with fn connect(
       "HTTPS upstream requires the Full connector",
     )
   }
-  let tcp = @socket.Tcp::connect_to_host(target.host(), port=target.port())
+  let tcp = @socket.Tcp::connect_to_host(
+    target.host(),
+    port=target.port().to_uint16(),
+  )
   Transport::plain(tcp)
 }
 
@@ -447,12 +359,8 @@ async fn dispatch_engine_request(
   let request : @core.Request = { meth, target, headers, }
   match @core.evaluate_security_policies(server.config, request) {
     Proceed => ()
-    _ => {
-      match server.engine.handle(request) {
-        @root.HandleResult::Handled(response) =>
-          ignore(send_response(transport, response, http11))
-        _ => ignore(send_fallback_status(transport, 403, "Forbidden"))
-      }
+    decision => {
+      ignore(send_security_decision(transport, meth, decision))
       return false
     }
   }
@@ -483,7 +391,7 @@ async fn dispatch_engine_request(
   }
 
   // 3. Local static file engine
-  let result = server.engine.handle({ meth, target, headers, })
+  let result = server.engine.handle(request)
   let ok = match result {
     @root.HandleResult::Handled(response) =>
       send_response(transport, response, http11)
@@ -541,81 +449,84 @@ async fn handle_client(
   transport : Transport,
   fd : @types.Fd,
 ) -> Unit {
-  let reader = @framing.Connection::new(transport.reader)
-  while !server.stopped.val {
-    // Keep a timer around even when the public idle timeout is disabled.
-    // This gives shutdown a bounded wake-up path for sockets whose native
-    // close does not resume a pending read on every platform. A disabled
-    // timeout still preserves keep-alive semantics by polling and continuing.
-    let read_timeout = if server.config.idle_timeout_ms > 0 {
-      server.config.idle_timeout_ms
-    } else {
-      1000
-    }
-    let head = match
-      @async.with_timeout_opt(read_timeout, () => reader.read_request()) {
-      None if server.config.idle_timeout_ms == 0 && !server.stopped.val =>
-        continue
-      None => break
-      Some(head) => head
-    }
+  server.loop_state.serve_requests(transport.reader, fd, async fn(
+    reader,
+    head,
+  ) {
     let req = head.request
-    server.connection_active.val[fd] = true
-    server.active_requests.val += 1
-    let keep = {
-      defer {
-        server.active_requests.val -= 1
-        server.connection_active.val[fd] = false
-      }
-      if server.has_upgrade_capability() &&
-        @framing.has_token(
-          req.headers.get("upgrade").unwrap_or(""),
-          "websocket",
-        ) {
-        if head.http11 {
-          proxy_websocket(server, transport, reader, req)
-        } else {
-          ignore(send_fallback_status(transport, 400, "Bad Request"))
-        }
-        false
+    if server.has_upgrade_capability() &&
+      @framing.has_token(req.headers.get("upgrade").unwrap_or(""), "websocket") {
+      if head.http11 {
+        proxy_websocket(server, transport, reader, req)
       } else {
-        let keep = dispatch_engine_request(
-          server,
-          transport,
-          reader,
-          req.meth,
-          req.headers,
-          req.target,
-          head.http11,
-        )
-        if keep && head.keep_alive {
-          reader.drain()
-        }
-        keep
+        ignore(send_fallback_status(transport, 400, "Bad Request"))
       }
+      false
+    } else {
+      dispatch_engine_request(
+        server,
+        transport,
+        reader,
+        req.meth,
+        req.headers,
+        req.target,
+        head.http11,
+      )
     }
-    if !keep || !head.keep_alive {
-      break
-    }
-  }
+  })
 }
 
 ///|
-fn status_reason(status : Int32) -> String {
-  match status {
-    200 => "OK"
-    206 => "Partial Content"
-    301 => "Moved Permanently"
-    302 => "Found"
-    304 => "Not Modified"
-    400 => "Bad Request"
-    401 => "Unauthorized"
-    403 => "Forbidden"
-    404 => "Not Found"
-    405 => "Method Not Allowed"
-    416 => "Range Not Satisfiable"
-    500 => "Internal Server Error"
-    _ => "OK"
+/// Send a security policy rejection or CORS preflight directly without
+/// re-entering StaticEngine::handle.
+async fn send_security_decision(
+  transport : Transport,
+  meth : @core.Method,
+  decision : @core.SecurityDecision,
+) -> Bool {
+  let (status, headers, body) = match decision {
+    Unauthorized(headers, bytes) => {
+      if !headers.contains("Content-Type") {
+        headers["Content-Type"] = "text/plain; charset=UTF-8"
+      }
+      if !headers.contains("Content-Length") {
+        headers["Content-Length"] = bytes.length().to_string()
+      }
+      (401, headers, bytes)
+    }
+    Forbidden(headers, bytes) => {
+      if !headers.contains("Content-Type") {
+        headers["Content-Type"] = "text/plain; charset=UTF-8"
+      }
+      if !headers.contains("Content-Length") {
+        headers["Content-Length"] = bytes.length().to_string()
+      }
+      (403, headers, bytes)
+    }
+    Preflight(headers) => {
+      if !headers.contains("Content-Length") {
+        headers["Content-Length"] = "0"
+      }
+      (204, headers, b"")
+    }
+    Proceed => return true
+  }
+  let header_buf = StringBuilder(capacity=256)
+  header_buf.write_string(
+    "HTTP/1.1 \{status} \{@http_loop.status_reason(status)}\r\n",
+  )
+  for key, value in headers {
+    header_buf.write_string("\{key}: \{value}\r\n")
+  }
+  header_buf.write_string("\r\n")
+  let ok = transport.send(@utf8.encode(header_buf.to_string()))
+  if !ok {
+    return false
+  }
+  if !(meth is Head) && body.length() > 0 {
+    transport.send(body)
+  } else {
+    true
   }
 }
 
@@ -625,38 +536,12 @@ async fn send_response(
   response : @root.Response,
   http11 : Bool,
 ) -> Bool {
-  defer response.close()
-  response.check()
-  let streaming = response.content_length() is None
-  let chunked = streaming && http11
-  if streaming && !http11 {
-    response.headers["Connection"] = "close"
-  }
-  if chunked {
-    response.headers["Transfer-Encoding"] = "chunked"
-  }
-  let header_buf = StringBuilder(size_hint=256)
-  header_buf.write_string(
-    "HTTP/1.1 \{response.status} \{status_reason(response.status)}\r\n",
+  @http_loop.send_response(
+    transport.writer,
+    transport.raw_tcp,
+    response,
+    http11,
   )
-  for key, value in response.headers {
-    header_buf.write_string("\{key}: \{value}\r\n")
-  }
-  header_buf.write_string("\r\n")
-  let ok = transport.send(header_buf.to_string())
-  if !ok {
-    return false
-  }
-  try {
-    match transport.raw_tcp {
-      _ if chunked => response.write_to(transport.writer, chunked=true)
-      Some(tcp) => response.send_to(tcp)
-      None => response.write_to(transport.writer)
-    }
-    !(streaming && !http11)
-  } catch {
-    _ => false
-  }
 }
 
 ///|
@@ -665,14 +550,7 @@ async fn send_fallback_status(
   status : Int32,
   reason : String,
 ) -> Bool {
-  let body = reason
-  let buf = StringBuilder(size_hint=128)
-  buf.write_string("HTTP/1.1 \{status} \{reason}\r\n")
-  buf.write_string("Content-Length: \{body.length()}\r\n")
-  buf.write_string("Content-Type: text/plain; charset=utf-8\r\n")
-  buf.write_string("Connection: close\r\n\r\n")
-  buf.write_string(body)
-  transport.send(buf.to_string())
+  @http_loop.send_fallback_status(transport.writer, status, reason)
 }
 
 ///|

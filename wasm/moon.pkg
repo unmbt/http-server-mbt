@@ -8,18 +8,8 @@ import {
 
 supported_targets = "wasm-gc"
 
+pkgtype(kind: "foreign_library")
+
 options(
-  link: {
-    "wasm-gc": {
-      "exports": [
-        "abi_version",
-        "configure",
-        "begin_request",
-        "complete",
-        "take_chunk",
-        "release",
-      ],
-      "use-js-builtin-string": true,
-    },
-  },
+  link: { "wasm-gc": { "use-js-builtin-string": true } },
 )

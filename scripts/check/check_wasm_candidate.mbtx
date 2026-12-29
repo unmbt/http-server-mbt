@@ -1,8 +1,8 @@
 ----
 import {
-  "moonbitlang/async@0.22.7",
-  "moonbitlang/async@0.22.7/fs",
-  "moonbitlang/async@0.22.7/shell",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
   "moonbitlang/core/env",
 }
 ----
@@ -14,18 +14,35 @@ import {
 ///|
 async fn main {
   let node = @env.get_env_var("HS_WASM_NODE").unwrap_or("node")
-  let version = @shell.Cmd(node, ["--version"]).output()
-  version.check()
-  let version = version.stdout().trim().to_owned()
+  let version = @process.run(
+    node,
+    ["--version"],
+    stdout=Collect,
+    stderr=Collect,
+    accepted_exit_code=code => code == 0,
+  )
+  let version = version.stdout_text().trim().to_owned()
   assert_true(
     version == "v22.21.1" || version == "v24.10.0",
     msg="Wasm acceptance requires Node 22.21.1 or 24.10.0; set HS_WASM_NODE",
   )
-  @shell.Cmd("moon", ["run", "scripts/build/build_wasm.mbtx"]).run()
-  @shell.Cmd("moon", [
-    "build", "scripts/check/check_wasm_host.mbtx", "--target", "js", "--release",
-    "--deny-warn", "--warn-list", "-cancellable_defer-deprecated_syntax", "--target-dir", "target/wasm-host-test",
-  ]).run()
+  ignore(
+    @process.run(
+      "moon",
+      ["run", "scripts/build/build_wasm.mbtx"],
+      accepted_exit_code=code => code == 0,
+    ),
+  )
+  ignore(
+    @process.run(
+      "moon",
+      [
+        "build", "scripts/check/check_wasm_host.mbtx", "--target", "js", "--release",
+        "--deny-warn", "--target-dir", "target/wasm-host-test",
+      ],
+      accepted_exit_code=code => code == 0,
+    ),
+  )
   let out = "target/candidate/wasm"
   if !@fs.exists(out) {
     @fs.mkdir(out, recursive=true)
@@ -35,7 +52,7 @@ async fn main {
       "engine.wasm", "app.mjs", "index.mjs", "host.mjs", "loader.mjs", "index.d.ts",
       "README.md", "LICENSE",
     ] {
-    @fs.write_file(out + "/" + name, @fs.read_file("target/wasm/" + name))
+    @fs.write_binary(out + "/" + name, @fs.read_binary("target/wasm/" + name))
   }
   if !@fs.exists(out + "/licenses") {
     @fs.mkdir(out + "/licenses", recursive=true)
@@ -44,82 +61,105 @@ async fn main {
     (source, name) in [
       ("THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.md"),
       ("docs/dependency-audit-20261024.md", "WasmGC-DEPENDENCIES.md"),
-  ] {
-    @fs.write_file(
+    ] {
+    @fs.write_binary(
       out + "/licenses/" + name,
-      @fs.read_file("target/wasm/licenses/" + name),
+      @fs.read_binary("target/wasm/licenses/" + name),
     )
     assert_true(
-      @fs.read_file(out + "/licenses/" + name).text().trim() != "",
+      @fs.read_text(out + "/licenses/" + name).trim() != "",
       msg="empty Wasm license/notice: " + name,
     )
     assert_eq(
-      @fs.read_file(out + "/licenses/" + name).binary(),
-      @fs.read_file(source).binary(),
+      @fs.read_binary(out + "/licenses/" + name),
+      @fs.read_binary(source),
     )
   }
   for name in ["MoonBit-core-LICENSE.txt", "MoonBit-core-NOTICE.txt"] {
-    @fs.write_file(
+    @fs.write_binary(
       out + "/licenses/" + name,
-      @fs.read_file("target/wasm/licenses/" + name),
+      @fs.read_binary("target/wasm/licenses/" + name),
     )
     assert_true(
-      @fs.read_file(out + "/licenses/" + name).text().trim() != "",
+      @fs.read_text(out + "/licenses/" + name).trim() != "",
       msg="empty Wasm license/notice: " + name,
     )
   }
-  let result = @shell.Cmd(
-    node,
-    [
-      "target/wasm-host-test/check_wasm_host.mbtx/js/release/build/single/single.js",
-    ],
-    env=Map([("HS_WASM_ENTRY", out)]),
-  ).output(timeout_ms=120000)
-  let commit = @shell.Cmd("git", ["rev-parse", "HEAD"]).output()
-  commit.check()
-  let toolchain = @shell.Cmd("moon", ["version", "--all"]).output()
-  toolchain.check()
-  let dirty = @shell.Cmd("git", ["status", "--porcelain"]).output()
-  dirty.check()
+  let result = @async.with_timeout(120000, () => {
+    @process.run(
+      node,
+      [
+        "target/wasm-host-test/check_wasm_host.mbtx/js/release/build/single/single.js",
+      ],
+      extra_env=Map([("HS_WASM_ENTRY", out)]),
+      stdout=Collect,
+      stderr=Collect,
+    )
+  })
+  let commit = @process.run(
+    "git",
+    ["rev-parse", "HEAD"],
+    stdout=Collect,
+    stderr=Collect,
+    accepted_exit_code=code => code == 0,
+  )
+  let toolchain = @process.run(
+    "moon",
+    ["version", "--all"],
+    stdout=Collect,
+    stderr=Collect,
+    accepted_exit_code=code => code == 0,
+  )
+  let dirty = @process.run(
+    "git",
+    ["status", "--porcelain"],
+    stdout=Collect,
+    stderr=Collect,
+    accepted_exit_code=code => code == 0,
+  )
   let log = "commit=" +
-    commit.stdout() +
+    commit.stdout_text() +
     "dirty=" +
-    (!dirty.stdout().trim().is_empty()).to_string() +
+    (!dirty.stdout_text().trim().is_empty()).to_string() +
     "\n" +
-    toolchain.stdout() +
-    result.stdout() +
-    result.stderr() +
+    toolchain.stdout_text() +
+    result.stdout_text() +
+    result.stderr_text() +
     "exit=" +
-    result.exit_code().to_string() +
+    result.exit_code.to_string() +
     "\n"
-  @fs.write_file(out + "/" + version + ".log", log)
-  println(result.stdout())
-  if result.exit_code() != 0 {
-    println(result.stderr())
+  @fs.write_text(out + "/" + version + ".log", log)
+  println(result.stdout_text())
+  if result.exit_code != 0 {
+    println(result.stderr_text())
   }
-  result.check()
+  assert_eq(result.exit_code, 0)
   // A separate process loads the Native addon for differential assertions;
   // the standalone Wasm acceptance process above never loads a .node file.
-  let parity = @shell.Cmd(
-    node,
-    [
-      "target/wasm-host-test/check_wasm_host.mbtx/js/release/build/single/single.js",
-    ],
-    env=Map([("HS_WASM_ENTRY", out), ("HS_WASM_PARITY", "1")]),
-  ).output(timeout_ms=120000)
-  @fs.write_file(
+  let parity = @async.with_timeout(120000, () => {
+    @process.run(
+      node,
+      [
+        "target/wasm-host-test/check_wasm_host.mbtx/js/release/build/single/single.js",
+      ],
+      extra_env=Map([("HS_WASM_ENTRY", out), ("HS_WASM_PARITY", "1")]),
+      stdout=Collect,
+      stderr=Collect,
+    )
+  })
+  @fs.write_text(
     out + "/" + version + "-parity.log",
     log +
-    parity.stdout() +
-    parity.stderr() +
+    parity.stdout_text() +
+    parity.stderr_text() +
     "parity-exit=" +
-    parity.exit_code().to_string() +
+    parity.exit_code.to_string() +
     "\n",
   )
-  println(parity.stdout())
-  if parity.exit_code() != 0 {
-    println(parity.stderr())
+  println(parity.stdout_text())
+  if parity.exit_code != 0 {
+    println(parity.stderr_text())
   }
-  parity.check()
+  assert_eq(parity.exit_code, 0)
   println("Wasm candidate and host evidence staged; no registry publication.")
 }

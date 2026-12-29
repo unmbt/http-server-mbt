@@ -136,7 +136,9 @@ async test "preflight: port is never bound or opened upon preflight rejection" {
   // 1. Empirically verify that trying to connect to test_port fails (nothing is listening)
   let mut connect_failed = false
   try {
-    let conn = @socket.Tcp::connect(@socket.Addr::new(0x7F000001, test_port))
+    let conn = @socket.Tcp::connect(
+      @socket.Addr(@socket.IpAddr::v4(0x7F000001U), test_port.to_uint16()),
+    )
     conn.close()
   } catch {
     _ => connect_failed = true
@@ -145,9 +147,9 @@ async test "preflight: port is never bound or opened upon preflight rejection" {
 
   // 2. Empirically verify that test_port can immediately be bound by a new listener without error
   let probe_listener = @socket.TcpServer(
-    @socket.Addr::new(0x7F000001, test_port),
+    @socket.Addr(@socket.IpAddr::v4(0x7F000001U), test_port.to_uint16()),
     reuse_addr=false,
   )
-  assert_eq(probe_listener.addr.port(), test_port)
+  assert_eq(probe_listener.local_addr().port.to_int(), test_port)
   probe_listener.close()
 }

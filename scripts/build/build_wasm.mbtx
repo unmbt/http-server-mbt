@@ -1,8 +1,8 @@
 ----
 import {
-  "moonbitlang/async@0.22.7",
-  "moonbitlang/async@0.22.7/fs",
-  "moonbitlang/async@0.22.7/shell",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
   "moonbitlang/core/env",
 }
 ----
@@ -20,10 +20,15 @@ async fn toolchain_root() -> String {
     }
   }
   let windows = @env.get_env_var("OS") == Some("Windows_NT")
-  let found = @shell.Cmd(if windows { "where.exe" } else { "which" }, ["moon"]).output()
-  found.check()
+  let found = @process.run(
+    if windows { "where.exe" } else { "which" },
+    ["moon"],
+    stdout=Collect,
+    stderr=Collect,
+    accepted_exit_code=code => code == 0,
+  )
   let path = found
-    .stdout()
+    .stdout_text()
     .split("\n")
     .next()
     .unwrap()
@@ -39,26 +44,30 @@ async fn toolchain_root() -> String {
 
 ///|
 async fn main {
-  @shell.Cmd("moon", [
-    "build", "wasm", "--target", "wasm-gc", "--release", "--deny-warn", "--warn-list", "-cancellable_defer-deprecated_syntax",
-  ]).run()
+  ignore(
+    @process.run(
+      "moon",
+      ["build", "wasm", "--target", "wasm-gc", "--release", "--deny-warn"],
+      accepted_exit_code=code => code == 0,
+    ),
+  )
   if !@fs.exists("target/wasm") {
     @fs.mkdir("target/wasm", recursive=true)
   }
-  @fs.write_file(
+  @fs.write_binary(
     "target/wasm/engine.wasm",
-    @fs.read_file("_build/wasm-gc/release/build/wasm/wasm.wasm").binary(),
+    @fs.read_binary("_build/wasm-gc/release/build/wasm/wasm.wasm"),
   )
   for
     name in [
       "app.mjs", "index.mjs", "host.mjs", "loader.mjs", "index.d.ts", "README.md",
     ] {
-    @fs.write_file(
+    @fs.write_binary(
       "target/wasm/" + name,
-      @fs.read_file("examples/wasm-node/" + name),
+      @fs.read_binary("examples/wasm-node/" + name),
     )
   }
-  @fs.write_file("target/wasm/LICENSE", @fs.read_file("LICENSE"))
+  @fs.write_binary("target/wasm/LICENSE", @fs.read_binary("LICENSE"))
   if !@fs.exists("target/wasm/licenses") {
     @fs.mkdir("target/wasm/licenses", recursive=true)
   }
@@ -67,9 +76,9 @@ async fn main {
       ("THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.md"),
       ("docs/dependency-audit-20261024.md", "WasmGC-DEPENDENCIES.md"),
     ] {
-    @fs.write_file(
+    @fs.write_binary(
       "target/wasm/licenses/" + name,
-      @fs.read_file(source),
+      @fs.read_binary(source),
     )
   }
   let root = toolchain_root()
@@ -78,9 +87,9 @@ async fn main {
       ("LICENSE", "MoonBit-core-LICENSE.txt"),
       ("NOTICE", "MoonBit-core-NOTICE.txt"),
     ] {
-    @fs.write_file(
+    @fs.write_binary(
       "target/wasm/licenses/" + name,
-      @fs.read_file(root + "/lib/core/" + source),
+      @fs.read_binary(root + "/lib/core/" + source),
     )
   }
   println("Built target/wasm/engine.wasm")

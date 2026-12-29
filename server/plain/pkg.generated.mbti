@@ -1,9 +1,9 @@
-// Generated using `moon info`, DON'T EDIT IT
+// Generated file, DON'T EDIT IT
 package "unmbt/http-server-mbt/server/plain"
 
 import {
-  "moonbitlang/async",
-  "moonbitlang/async/socket",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/socket",
   "moonbitlang/core/ref",
   "unmbt/http-server-mbt",
   "unmbt/http-server-mbt/core",

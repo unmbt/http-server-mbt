@@ -3,14 +3,14 @@ async test "full with_server_at serves plain HTTP when TLS not configured" {
   let config = @core.Config::default("testdata/public")
   @full.with_server_at(config, 0, async fn(server) {
     defer server.stop()
-    let port = server.port()
+    let port = server.port().to_uint16()
     let conn = @socket.Tcp::connect_to_host("127.0.0.1", port~)
     defer conn.close()
     conn.write(
-      "GET /hello.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+      b"GET /hello.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
     )
-    let headers_part = match conn.read_until("\r\n\r\n") {
-      Some(s) => s
+    let headers_part = match conn.read_until(b"\r\n\r\n") {
+      Some(s) => @utf8.decode_lossy(s)
       None => abort("no headers received")
     }
     assert_true(headers_part.contains("200 OK"))
@@ -28,7 +28,7 @@ async test "full with_server_at serves HTTPS when TLS is configured" {
   }
   @full.with_server_at(config, 0, async fn(server) {
     defer server.stop()
-    let port = server.port()
+    let port = server.port().to_uint16()
     let client_acc = @tls.TlsAcceptor::new_client(insecure=true)
     defer client_acc.close()
     let client_tcp = @socket.Tcp::connect_to_host("127.0.0.1", port~)
@@ -40,10 +40,10 @@ async test "full with_server_at serves HTTPS when TLS is configured" {
     )
     defer conn.close()
     conn.write(
-      "GET /hello.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+      b"GET /hello.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
     )
-    let headers_part = match conn.read_until("\r\n\r\n") {
-      Some(s) => s
+    let headers_part = match conn.read_until(b"\r\n\r\n") {
+      Some(s) => @utf8.decode_lossy(s)
       None => abort("no headers received")
     }
     assert_true(headers_part.contains("200 OK"))

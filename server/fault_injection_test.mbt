@@ -45,8 +45,8 @@ fn fi_parse_int(s : StringView) -> Int32? {
 async fn fi_read_headers(conn : @socket.Tcp) -> Map[String, String] {
   let headers : Map[String, String] = Map([])
   for ;; {
-    let line = match conn.read_until("\r\n") {
-      Some(s) => s
+    let line = match conn.read_until(b"\r\n") {
+      Some(s) => @utf8.decode_lossy(s)
       None => break
     }
     if line.length() == 0 {
@@ -69,12 +69,12 @@ async fn fi_quick_request(
   port : Int32,
   raw_req : String,
 ) -> (Int32, Map[String, String], Bytes) {
-  let addr = @socket.Addr::new(0x7F000001, port)
+  let addr = @socket.Addr(@socket.IpAddr::v4(0x7F000001U), port.to_uint16())
   let conn = @socket.Tcp::connect(addr)
   defer conn.close()
-  conn.write(raw_req)
-  let status_line = match conn.read_until("\r\n") {
-    Some(s) => s
+  conn.write(@utf8.encode(raw_req))
+  let status_line = match conn.read_until(b"\r\n") {
+    Some(s) => @utf8.decode_lossy(s)
     None => abort("fi_quick_request: missing status line")
   }
   let status = fi_parse_status(status_line)
@@ -93,19 +93,19 @@ async test "fault_injection: Slowloris trickle request header (1 byte at a time)
   @server.with_server_at(config, 0, async fn(server) {
     defer server.stop()
     let port = server.port()
-    let addr = @socket.Addr::new(0x7F000001, port)
+    let addr = @socket.Addr(@socket.IpAddr::v4(0x7F000001U), port.to_uint16())
     let conn = @socket.Tcp::connect(addr)
     defer conn.close()
 
     let req_str = "GET /hello.txt HTTP/1.1\r\nHost: localhost\r\nUser-Agent: trickle\r\nConnection: close\r\n\r\n"
     for i in 0..<req_str.length() {
       let char_chunk = req_str[i:i + 1].to_owned()
-      conn.write(char_chunk)
+      conn.write(@utf8.encode(char_chunk))
       @async.pause()
     }
 
-    let status_line = match conn.read_until("\r\n") {
-      Some(s) => s
+    let status_line = match conn.read_until(b"\r\n") {
+      Some(s) => @utf8.decode_lossy(s)
       None => abort("trickle: missing status line")
     }
     let status = fi_parse_status(status_line)
@@ -124,7 +124,7 @@ async test "fault_injection: Incomplete request header abruptly truncated" {
   @server.with_server_at(config, 0, async fn(server) {
     defer server.stop()
     let port = server.port()
-    let addr = @socket.Addr::new(0x7F000001, port)
+    let addr = @socket.Addr(@socket.IpAddr::v4(0x7F000001U), port.to_uint16())
 
     // Warm up
     for _ in 0..<5 {
@@ -138,7 +138,7 @@ async test "fault_injection: Incomplete request header abruptly truncated" {
     // Send 30 incomplete requests cut off mid-header
     for _ in 0..<30 {
       let conn = @socket.Tcp::connect(addr)
-      conn.write("GET /hello.txt HTTP/1.1\r\nHost: loc")
+      conn.write(b"GET /hello.txt HTTP/1.1\r\nHost: loc")
       // Immediately close without completing \r\n\r\n
       conn.close()
       @async.pause()
@@ -164,21 +164,21 @@ async test "fault_injection: Slow client trickle read of large TransmitFile resp
   let test_bytes = Bytes::makei(file_size, fn(i) {
     ((i * 47 + 19) % 256).to_byte()
   })
-  @fs.write_file(test_file, test_bytes)
+  @fs.write_binary(test_file, test_bytes)
   defer (@fs.remove(test_file) catch { _ => () })
 
   @server.with_server_at(config, 0, async fn(server) {
     defer server.stop()
     let port = server.port()
-    let addr = @socket.Addr::new(0x7F000001, port)
+    let addr = @socket.Addr(@socket.IpAddr::v4(0x7F000001U), port.to_uint16())
     let conn = @socket.Tcp::connect(addr)
     defer conn.close()
 
     conn.write(
-      "GET /fi_slow_read.dat HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+      b"GET /fi_slow_read.dat HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
     )
-    let status_line = match conn.read_until("\r\n") {
-      Some(s) => s
+    let status_line = match conn.read_until(b"\r\n") {
+      Some(s) => @utf8.decode_lossy(s)
       None => abort("slow read: missing status line")
     }
     let status = fi_parse_status(status_line)
@@ -213,7 +213,7 @@ async test "fault_injection: Abrupt mid-stream disconnect during multi-chunk Tra
   let test_bytes = Bytes::makei(file_size, fn(i) {
     ((i * 13 + 5) % 251).to_byte()
   })
-  @fs.write_file(test_file, test_bytes)
+  @fs.write_binary(test_file, test_bytes)
   defer (@fs.remove(test_file) catch { _ => () })
 
   // Warm-up
@@ -231,15 +231,15 @@ async test "fault_injection: Abrupt mid-stream disconnect during multi-chunk Tra
   @server.with_server_at(config, 0, async fn(server) {
     defer server.stop()
     let port = server.port()
-    let addr = @socket.Addr::new(0x7F000001, port)
+    let addr = @socket.Addr(@socket.IpAddr::v4(0x7F000001U), port.to_uint16())
 
     // Execute 40 mid-stream aborts during active TransmitFile
     for _ in 0..<40 {
       let conn = @socket.Tcp::connect(addr)
       conn.write(
-        "GET /fi_abort_multi.dat HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        b"GET /fi_abort_multi.dat HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
       )
-      let _ = conn.read_until("\r\n\r\n")
+      let _ = conn.read_until(b"\r\n\r\n")
       // Read 1 chunk (65536 bytes) then abruptly close socket while next chunk is in flight
       let _ = conn.read_exactly(65536)
       conn.close()
@@ -266,7 +266,7 @@ async test "fault_injection: In-flight cancellation via stop_and_drain during ac
   let test_bytes = Bytes::makei(file_size, fn(i) {
     ((i * 19 + 3) % 256).to_byte()
   })
-  @fs.write_file(test_file, test_bytes)
+  @fs.write_binary(test_file, test_bytes)
   defer (@fs.remove(test_file) catch { _ => () })
 
   @server.with_server_at(config, 0, async fn(server) {
@@ -287,14 +287,17 @@ async test "fault_injection: In-flight cancellation via stop_and_drain during ac
       for _ in 0..<num_readers {
         let t = group.spawn(allow_failure=true, () => {
           try {
-            let addr = @socket.Addr::new(0x7F000001, port)
+            let addr = @socket.Addr(
+              @socket.IpAddr::v4(0x7F000001U),
+              port.to_uint16(),
+            )
             let conn = @socket.Tcp::connect(addr)
             client_conns.push(conn)
             defer conn.close()
             conn.write(
-              "GET /fi_drain_cancel.dat HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+              b"GET /fi_drain_cancel.dat HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
             )
-            let hdr = conn.read_until("\r\n\r\n")
+            let hdr = conn.read_until(b"\r\n\r\n")
             if hdr is Some(_) {
               let _ = conn.read_exactly(4096)
               readers_active.val += 1
@@ -360,24 +363,27 @@ async test "fault_injection: High concurrency chaotic traffic stress" {
       // 20 workers issuing interleaved requests, aborts, and range queries
       for worker_id in 0..<20 {
         let _ = group.spawn(allow_failure=true, () => {
-          let addr = @socket.Addr::new(0x7F000001, port)
+          let addr = @socket.Addr(
+            @socket.IpAddr::v4(0x7F000001U),
+            port.to_uint16(),
+          )
           let conn = @socket.Tcp::connect(addr)
           defer conn.close()
 
           if worker_id % 3 == 0 {
             // Rapid abort
-            conn.write("GET /hello")
+            conn.write(b"GET /hello")
             conn.close()
           } else if worker_id % 3 == 1 {
             // Malformed
-            conn.write("INVALID /path HTTP/1.1\r\n\r\n")
-            let _ = conn.read_until("\r\n")
+            conn.write(b"INVALID /path HTTP/1.1\r\n\r\n")
+            let _ = conn.read_until(b"\r\n")
           } else {
             // Valid request
             conn.write(
-              "GET /hello.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+              b"GET /hello.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
             )
-            let _ = conn.read_until("\r\n\r\n")
+            let _ = conn.read_until(b"\r\n\r\n")
           }
         })
       }
@@ -414,19 +420,19 @@ async test "fault_injection: Multi-round empirical zero handle leak verification
     @server.with_server_at(config, 0, async fn(server) {
       defer server.stop()
       let port = server.port()
-      let addr = @socket.Addr::new(0x7F000001, port)
+      let addr = @socket.Addr(@socket.IpAddr::v4(0x7F000001U), port.to_uint16())
       for _ in 0..<30 {
         let conn = @socket.Tcp::connect(addr)
         conn.write(
-          "GET /hello.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+          b"GET /hello.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
         )
-        let _ = conn.read_until("\r\n")
+        let _ = conn.read_until(b"\r\n")
         conn.close()
         @async.pause()
       }
       for _ in 0..<10 {
         let conn = @socket.Tcp::connect(addr)
-        conn.write("GET /he")
+        conn.write(b"GET /he")
         conn.close()
         @async.pause()
       }

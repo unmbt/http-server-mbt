@@ -1,24 +1,29 @@
 import {
   "unmbt/http-server-mbt/internal/native",
   "unmbt/http-server-mbt/internal/framing",
+  "unmbt/http-server-mbt/internal/http_loop",
   "unmbt/http-server-mbt" @root,
   "unmbt/http-server-mbt/core",
-  "moonbitlang/async",
-  "moonbitlang/async/socket",
-  "moonbitlang/async/io",
-  "moonbitlang/async/types",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/socket",
+  "moonbitlang/core/async/io",
+  "moonbitlang/core/async/types",
+  "moonbitlang/core/crypto/sha1",
   "moonbitlang/core/encoding/base64",
   "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/json",
-  "moonbitlang/async/fs",
+  "moonbitlang/core/net/url",
+  "moonbitlang/core/async/fs",
 }
 
 import {
-  "moonbitlang/async/websocket",
-  "moonbitlang/async/fs",
-  "moonbitlang/async/http",
+  "moonbitlang/core/async/websocket",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/http",
   "moonbitlang/core/string",
 } for "test"
+
+pkgtype(kind: "library")
 
 options(
   link: {

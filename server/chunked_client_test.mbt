@@ -4,8 +4,8 @@
 async fn read_test_chunked_body(conn : @socket.Tcp) -> Bytes {
   let bytes : Array[Byte] = []
   for ;; {
-    let line = conn.read_until("\r\n").unwrap()
-    let n = @string.parse_int(line, base=16)
+    let line = @utf8.decode_lossy(conn.read_until(b"\r\n").unwrap())
+    let n = @string.parse_int(line, radix=16)
     if n == 0 {
       assert_eq(conn.read_exactly(2), b"\r\n")
       break

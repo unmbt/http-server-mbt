@@ -1,7 +1,7 @@
 ----
 import {
-  "moonbitlang/async@0.22.7",
-  "moonbitlang/async@0.22.7/fs",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
   "moonbitlang/core/env",
   "moonbitlang/core/json",
   "unmbt/moon-manifest@0.1.1" @manifest,
@@ -50,7 +50,7 @@ async fn main {
     return
   }
   if args[1] == "--print" || args[1] == "--consumer" {
-    let version = parse_version(@fs.read_file(args[2]).text())
+    let version = parse_version(@fs.read_text(args[2]))
     println(
       if args[1] == "--print" {
         version
@@ -62,7 +62,7 @@ async fn main {
   }
   let input = args[1]
   let output = args[2]
-  let manifest = @fs.read_file(input).text() catch {
+  let manifest = @fs.read_text(input) catch {
     err => abort("gen_version: cannot read \{input}: \{err}")
   }
   let version = parse_version(manifest) catch {
@@ -70,21 +70,21 @@ async fn main {
   }
   let generated = generate(version)
   let existing = if @fs.exists(output) {
-    @fs.read_file(output).text() catch {
+    @fs.read_text(output) catch {
       _ => ""
     }
   } else {
     ""
   }
   if existing != generated {
-    @fs.write_file(output, generated)
+    @fs.write_text(output, generated)
     println("gen_version: wrote \{output} (version \{version})")
   }
 }
 
 ///|
 async fn generate_version(input : String, output : String, name~ : String) -> Unit {
-  let source = @fs.read_file(input).text()
+  let source = @fs.read_text(input)
   let document = @manifest.parse(@manifest.Kind::Mod, source, path=input)
   guard document.diagnostics.is_empty() else {
     fail(document.diagnostics[0].message)
@@ -98,8 +98,8 @@ async fn generate_version(input : String, output : String, name~ : String) -> Un
     "const VERSION = " + Json::string(version).stringify() + "\n"
   }
   let destination = @fs.realpath(".") + "/" + output
-  if !@fs.exists(destination) || @fs.read_file(destination).text() != generated {
-    @fs.write_file(destination, generated)
+  if !@fs.exists(destination) || @fs.read_text(destination) != generated {
+    @fs.write_text(destination, generated)
   }
 }
 
@@ -167,7 +167,7 @@ fn consumer_manifest(version : String) -> String {
   (
     $|name = "acceptance/consumer"
     $|version = "0.0.0"
-    $|import { "unmbt/http-server-mbt@\{version}", "moonbitlang/async@0.22.7" }
+    $|import { "unmbt/http-server-mbt@\{version}" }
     $|preferred_target = "native"
     $|
   )
@@ -203,21 +203,21 @@ fn npm_version(source : String, version : String, main~ : Bool) -> String raise 
 // R-N13 / D-16 / T-025: plan every change before writing; --check never repairs
 // the checkout, so CI cannot hide stale release metadata.
 async fn sync_release_versions(root : String, check~ : Bool) -> Unit {
-  let version = parse_version(@fs.read_file(root + "/moon.mod").text())
+  let version = parse_version(@fs.read_text(root + "/moon.mod"))
   let changes : Array[(String, String)] = []
   for
     (path, expected) in [
       ("cmd/common/generated_version.mbt", generate(version)),
       ("tests/consumers/moonbit/moon.mod", consumer_manifest(version)),
     ] {
-    let existing = @fs.read_file(root + "/" + path).text()
+    let existing = @fs.read_text(root + "/" + path)
     if existing.replace_all(old="\r\n", new="\n") != expected {
       changes.push((path, expected))
     }
   }
   for pkg in ["http-server", "win32-x64-msvc", "linux-x64-gnu", "darwin-arm64"] {
     let path = "npm/" + pkg + "/package.json"
-    let existing = @fs.read_file(root + "/" + path).text()
+    let existing = @fs.read_text(root + "/" + path)
     let expected = npm_version(existing, version, main=pkg == "http-server")
     if existing != expected {
       changes.push((path, expected))
@@ -233,7 +233,7 @@ async fn sync_release_versions(root : String, check~ : Bool) -> Unit {
     )
   }
   for (path, expected) in changes {
-    @fs.write_file(root + "/" + path, expected)
+    @fs.write_text(root + "/" + path, expected)
     println("gen_version: synced " + path)
   }
   println("Release versions agree with moon.mod: " + version)
@@ -272,7 +272,7 @@ async test "N-18 future releases sync all versions and drift checks are read onl
     .unwrap()
     .has_prefix("hs-release-version-"),
   )
-  defer (@fs.rmdir(root, recursive=true) catch { _ => () })
+  defer (@fs.remove(root, recursive=true) catch { _ => () })
   for
     path in [
       "cmd/common", "tests/consumers/moonbit", "npm/http-server", "npm/win32-x64-msvc",
@@ -284,8 +284,8 @@ async test "N-18 future releases sync all versions and drift checks are read onl
     "cmd/common/generated_version.mbt", "tests/consumers/moonbit/moon.mod", "npm/http-server/package.json",
     "npm/win32-x64-msvc/package.json", "npm/linux-x64-gnu/package.json", "npm/darwin-arm64/package.json",
   ]
-  @fs.write_file(root + "/cmd/common/generated_version.mbt", generate("0.0.1"))
-  @fs.write_file(
+  @fs.write_text(root + "/cmd/common/generated_version.mbt", generate("0.0.1"))
+  @fs.write_text(
     root + "/tests/consumers/moonbit/moon.mod",
     consumer_manifest("0.0.1"),
   )
@@ -301,16 +301,16 @@ async test "N-18 future releases sync all versions and drift checks are read onl
         "unrelated": "3.2.1",
       },
     }
-    @fs.write_file(
+    @fs.write_text(
       root + "/npm/" + pkg + "/package.json",
       fixture.stringify(indent=2) + "\n",
     )
   }
   for version in ["0.3.4", "0.4.0", "1.2.3-rc.1", "2.0.0"] {
-    @fs.write_file(root + "/moon.mod", "version = \"" + version + "\"\n")
+    @fs.write_text(root + "/moon.mod", "version = \"" + version + "\"\n")
     let before : Array[String] = []
     for path in files {
-      before.push(@fs.read_file(root + "/" + path).text())
+      before.push(@fs.read_text(root + "/" + path))
     }
     let rejected = try {
       sync_release_versions(root, check=true)
@@ -320,24 +320,22 @@ async test "N-18 future releases sync all versions and drift checks are read onl
     }
     assert_true(rejected)
     for i in 0..<files.length() {
-      assert_eq(@fs.read_file(root + "/" + files[i]).text(), before[i])
+      assert_eq(@fs.read_text(root + "/" + files[i]), before[i])
     }
     sync_release_versions(root, check=false)
     sync_release_versions(root, check=true)
     assert_true(
-      @fs.read_file(root + "/cmd/common/generated_version.mbt")
-      .text()
+      @fs.read_text(root + "/cmd/common/generated_version.mbt")
       .contains("let server_version : String = \"" + version + "\""),
     )
     assert_true(
-      @fs.read_file(root + "/tests/consumers/moonbit/moon.mod")
-      .text()
+      @fs.read_text(root + "/tests/consumers/moonbit/moon.mod")
       .contains("unmbt/http-server-mbt@" + version + "\""),
     )
     for
       pkg in ["http-server", "win32-x64-msvc", "linux-x64-gnu", "darwin-arm64"] {
       let manifest = @json.parse(
-        @fs.read_file(root + "/npm/" + pkg + "/package.json").text(),
+        @fs.read_text(root + "/npm/" + pkg + "/package.json"),
       )
       guard manifest is { "version": String(actual), .. } else {
         fail("missing npm version")
@@ -359,11 +357,11 @@ async test "N-18 future releases sync all versions and drift checks are read onl
     }
     let synced : Array[String] = []
     for path in files {
-      synced.push(@fs.read_file(root + "/" + path).text())
+      synced.push(@fs.read_text(root + "/" + path))
     }
     sync_release_versions(root, check=false)
     for i in 0..<files.length() {
-      assert_eq(@fs.read_file(root + "/" + files[i]).text(), synced[i])
+      assert_eq(@fs.read_text(root + "/" + files[i]), synced[i])
     }
   }
 }

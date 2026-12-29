@@ -60,11 +60,11 @@ async fn main_request(
   headers : Array[(String, String)],
   meth~ : String = "GET",
 ) -> (Int32, Map[String, String], Bytes) {
-  let addr = @socket.Addr::new(0x7F000001, port)
+  let addr = @socket.Addr(@socket.IpAddr::v4(0x7F000001U), port.to_uint16())
   let conn = @socket.Tcp::connect(addr)
   defer conn.close()
 
-  let sb = StringBuilder(size_hint=256)
+  let sb = StringBuilder(capacity=256)
   sb.write_string(
     "\{meth} \{path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n",
   )
@@ -73,10 +73,10 @@ async fn main_request(
     sb.write_string("\{k}: \{v}\r\n")
   }
   sb.write_string("\r\n")
-  conn.write(sb.to_string())
+  conn.write(@utf8.encode(sb.to_string()))
 
-  let status_line = match conn.read_until("\r\n") {
-    Some(s) => s
+  let status_line = match conn.read_until(b"\r\n") {
+    Some(s) => @utf8.decode_lossy(s)
     None => abort("main_request: missing status line")
   }
   let status = fi_parse_status(status_line)
@@ -127,10 +127,7 @@ async test "C042: Main suite Group 1 — core static, headers, options, and comp
     gzip: true,
   }
 
-  let file_data = @fs.read_file("testdata/fixtures/root/file")
-    .text()
-    .trim()
-    .to_owned()
+  let file_data = @fs.read_text("testdata/fixtures/root/file").trim().to_owned()
 
   @server.with_server_at(config1, 0, async fn(server) {
     defer server.stop()
@@ -219,10 +216,7 @@ async test "C042: Main suite Group 2 — Basic Auth full matrix" {
     basic_auth: Some(("correct_username", "correct_password")),
   }
 
-  let file_data = @fs.read_file("testdata/fixtures/root/file")
-    .text()
-    .trim()
-    .to_owned()
+  let file_data = @fs.read_text("testdata/fixtures/root/file").trim().to_owned()
 
   @server.with_server_at(config2, 0, async fn(server) {
     defer server.stop()
@@ -281,10 +275,7 @@ async test "C042: Main suite Group 3 — Numeric password regression" {
     basic_auth: Some(("correct_username", "123456")),
   }
 
-  let file_data = @fs.read_file("testdata/fixtures/root/file")
-    .text()
-    .trim()
-    .to_owned()
+  let file_data = @fs.read_text("testdata/fixtures/root/file").trim().to_owned()
 
   @server.with_server_at(config3, 0, async fn(server) {
     defer server.stop()
@@ -325,10 +316,7 @@ async test "C042: Main suite Group 4 — BaseDir mount prefix isolation" {
     base_url: "/test",
   }
 
-  let file_data = @fs.read_file("testdata/fixtures/root/file")
-    .text()
-    .trim()
-    .to_owned()
+  let file_data = @fs.read_text("testdata/fixtures/root/file").trim().to_owned()
 
   @server.with_server_at(config4, 0, async fn(server) {
     defer server.stop()

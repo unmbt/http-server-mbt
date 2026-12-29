@@ -31,19 +31,19 @@ async fn test_request(
   port : Int32,
   raw_req : String,
 ) -> (Int32, Map[String, String], Bytes) {
-  let addr = @socket.Addr::new(0x7F000001, port)
+  let addr = @socket.Addr(@socket.IpAddr::v4(0x7F000001U), port.to_uint16())
   let conn = @socket.Tcp::connect(addr)
   defer conn.close()
-  conn.write(raw_req)
-  let status_line = match conn.read_until("\r\n") {
-    Some(s) => s
+  conn.write(@utf8.encode(raw_req))
+  let status_line = match conn.read_until(b"\r\n") {
+    Some(s) => @utf8.decode_lossy(s)
     None => abort("no status line")
   }
   let status = parse_status_code(status_line)
   let headers : Map[String, String] = Map([])
   for ;; {
-    let line = match conn.read_until("\r\n") {
-      Some(s) => s
+    let line = match conn.read_until(b"\r\n") {
+      Some(s) => @utf8.decode_lossy(s)
       None => break
     }
     if line.length() == 0 {

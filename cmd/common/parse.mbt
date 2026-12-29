@@ -1,63 +1,36 @@
 ///|
-/// Return the first value associated with an option.
-pub fn first_value(matches : @argparse.Matches, name : String) -> String? {
-  match matches.values.get(name) {
-    Some([value, ..]) => Some(value)
-    _ => None
-  }
-}
-
-///|
 /// Parse an integer string with an optional leading minus sign.
 pub fn parse_integer(s : String) -> Int32? {
-  if s.length() == 0 {
+  let digits : StringView = if s.has_prefix("-") { s[1:] } else { s[:] }
+  if digits.is_empty() {
     return None
   }
-  let chars = s.to_array()
-  let mut is_neg = false
-  let mut start = 0
-  if chars[0] == '-' {
-    is_neg = true
-    start = 1
-  }
-  if start >= chars.length() {
-    return None
-  }
-  let mut n = 0
-  for i = start; i < chars.length(); i = i + 1 {
-    let c = chars[i]
+  for c in digits {
     if c < '0' || c > '9' {
       return None
     }
-    n = n * 10 + c.to_int() - '0'.to_int()
   }
-  if is_neg {
-    Some(-n)
-  } else {
-    Some(n)
+  Some(@string.parse_int(s, radix=10)) catch {
+    _ => None
   }
 }
 
 ///|
 /// Parse a CLI port, preserving the original decimal truncation behavior.
 pub fn parse_port(value : String) -> Int32? {
-  let s = match value.find(".") {
-    Some(idx) => value[:idx].to_owned()
-    None => value
+  let s : StringView = match value.find(".") {
+    Some(idx) => value[:idx]
+    None => value[:]
   }
-  if s.length() == 0 {
+  if s.is_empty() {
     return None
   }
-  let mut n = 0
   for c in s {
     if c < '0' || c > '9' {
       return None
     }
-    n = n * 10 + c.to_int() - '0'.to_int()
-    if n > 65535 {
-      return None
-    }
   }
+  let n = @string.parse_int(s, radix=10) catch { _ => return None }
   if n < 1 || n > 65535 {
     None
   } else {

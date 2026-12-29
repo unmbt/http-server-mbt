@@ -17,26 +17,7 @@ pub fn escape_html(s : String) -> String {
 
 ///|
 fn encode_path_segment(s : String) -> String {
-  let bytes = @utf8.encode(s)
-  let buf = StringBuilder()
-  for b in bytes {
-    let cp = b.to_int()
-    if (cp >= 'A'.to_int() && cp <= 'Z'.to_int()) ||
-      (cp >= 'a'.to_int() && cp <= 'z'.to_int()) ||
-      (cp >= '0'.to_int() && cp <= '9'.to_int()) ||
-      cp == '-'.to_int() ||
-      cp == '_'.to_int() ||
-      cp == '.'.to_int() ||
-      cp == '~'.to_int() {
-      buf.write_char(Int32::unsafe_to_char(cp))
-    } else {
-      let hex = "0123456789ABCDEF"
-      buf.write_char('%')
-      buf.write_char(hex[(cp >> 4) & 0xF].to_int().unsafe_to_char())
-      buf.write_char(hex[cp & 0xF].to_int().unsafe_to_char())
-    }
-  }
-  buf.to_string()
+  @percent.encode(s)
 }
 
 ///|
@@ -69,53 +50,11 @@ fn format_1dec(val : Double) -> String {
 
 ///|
 fn format_listing_timestamp(epoch_sec : Int64) -> String {
-  let days_since_epoch = (epoch_sec / 86400L).to_int()
-  let mut rem_sec = (epoch_sec % 86400L).to_int()
-  if rem_sec < 0 {
-    rem_sec = rem_sec + 86400
-  }
-  let hour = rem_sec / 3600
-  let minute = rem_sec % 3600 / 60
-
+  let (y, m, day, hour, minute, _, _) = @core.utc_parts_from_epoch(epoch_sec)
   let months = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov",
     "Dec",
   ]
-  let mut y = 1970
-  let mut d = days_since_epoch
-  if d >= 0 {
-    while true {
-      let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
-      let days_in_year = if leap { 366 } else { 365 }
-      if d < days_in_year {
-        break
-      }
-      d = d - days_in_year
-      y = y + 1
-    }
-  } else {
-    while d < 0 {
-      y = y - 1
-      let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
-      let days_in_year = if leap { 366 } else { 365 }
-      d = d + days_in_year
-    }
-  }
-  let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
-  let month_days = if leap {
-    [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
-  } else {
-    [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
-  }
-  let mut m = 0
-  while m < 12 {
-    if d < month_days[m] {
-      break
-    }
-    d = d - month_days[m]
-    m = m + 1
-  }
-  let day = d + 1
   let pad_day = if day < 10 { "0" + day.to_string() } else { day.to_string() }
   let pad_hour = if hour < 10 {
     "0" + hour.to_string()
@@ -127,7 +66,7 @@ fn format_listing_timestamp(epoch_sec : Int64) -> String {
   } else {
     minute.to_string()
   }
-  "\{pad_day}-\{months[m]}-\{y} \{pad_hour}:\{pad_min}"
+  "\{pad_day}-\{months[m - 1]}-\{y} \{pad_hour}:\{pad_min}"
 }
 
 ///|

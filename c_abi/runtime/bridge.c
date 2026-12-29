@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #ifndef _WIN32
+#include <fcntl.h>
 #include <signal.h>
 #endif
 #include <moonbit.h>
@@ -66,13 +67,25 @@ static HS_LOCAL int is_notifier;
 static HS_LOCAL int is_owner;
 #ifdef _WIN32
 static HANDLE wake_fd;
-static OVERLAPPED wake_overlapped;
-static HANDLE wake_event;
 #else
 static int wake_fd = -1;
 #endif
 static unsigned char wake_byte = 1;
 static int wake_pending;
+static void close_wake_fd(void) {
+#ifdef _WIN32
+  if (wake_fd && wake_fd != INVALID_HANDLE_VALUE) {
+    CloseHandle(wake_fd);
+    wake_fd = NULL;
+  }
+#else
+  if (wake_fd >= 0) {
+    close(wake_fd);
+    wake_fd = -1;
+  }
+#endif
+  wake_pending = 0;
+}
 MOONBIT_FFI_EXPORT void hs_bridge_complete(hs_operation_t *, int, int);
 static void unlink_instance(hs_instance *s) {
   hs_instance **p = &live_instances;
@@ -179,14 +192,10 @@ static void wake_owner(void) {
   if (wake_pending)
     return;
 #ifdef _WIN32
-  if (!wake_fd)
+  if (!wake_fd || wake_fd == INVALID_HANDLE_VALUE)
     return;
-  memset(&wake_overlapped, 0, sizeof(wake_overlapped));
-  wake_overlapped.hEvent = (HANDLE)((uintptr_t)wake_event | 1);
-  ResetEvent(wake_event);
   DWORD n = 0;
-  if (!WriteFile(wake_fd, &wake_byte, 1, &n, &wake_overlapped) &&
-      GetLastError() != ERROR_IO_PENDING)
+  if (!WriteFile(wake_fd, &wake_byte, 1, &n, NULL) || n != 1)
     return;
 #else
   if (wake_fd < 0)
@@ -231,15 +240,7 @@ static THREAD_RESULT owner_main(void *unused) {
   /* Bootstrap/loop failures return here after MoonBit has unwound. Prevent
    * admission, fail every still-queued command, and retire live instances. */
   state = 3;
-#ifdef _WIN32
-  wake_fd = NULL;
-  if (wake_event) {
-    CloseHandle(wake_event);
-    wake_event = NULL;
-  }
-#else
-  wake_fd = -1;
-#endif
+  close_wake_fd();
   while (commands) {
     hs_operation_t *o = commands;
     commands = o->next;
@@ -675,33 +676,50 @@ MOONBIT_FFI_EXPORT void hs_bridge_register(void (*entry)(void)) {
   owner_entry = entry;
 }
 #ifdef _WIN32
-MOONBIT_FFI_EXPORT void hs_bridge_attach(HANDLE fd) {
+MOONBIT_FFI_EXPORT HANDLE hs_bridge_attach(void) {
+  HANDLE rh = INVALID_HANDLE_VALUE, wh = INVALID_HANDLE_VALUE;
+  if (!CreatePipe(&rh, &wh, NULL, 0))
+    return INVALID_HANDLE_VALUE;
   LOCK(&mutex);
-  wake_fd = fd;
-  wake_event = CreateEventW(NULL, TRUE, FALSE, NULL);
+  wake_fd = wh;
   wake_pending = 0;
   state = 2;
   wake_owner();
   UNLOCK(&mutex);
+  return rh;
+}
+MOONBIT_FFI_EXPORT int hs_bridge_fd_valid(HANDLE fd) {
+  return fd != NULL && fd != INVALID_HANDLE_VALUE;
 }
 #else
-MOONBIT_FFI_EXPORT void hs_bridge_attach(int fd) {
+MOONBIT_FFI_EXPORT int hs_bridge_attach(void) {
+  int fds[2];
+  if (pipe(fds) != 0)
+    return -1;
+  if (fcntl(fds[0], F_SETFD, FD_CLOEXEC) != 0 ||
+      fcntl(fds[1], F_SETFD, FD_CLOEXEC) != 0) {
+    close(fds[0]);
+    close(fds[1]);
+    return -1;
+  }
+  int flags = fcntl(fds[0], F_GETFL, 0);
+  if (flags < 0 || fcntl(fds[0], F_SETFL, flags | O_NONBLOCK) != 0) {
+    close(fds[0]);
+    close(fds[1]);
+    return -1;
+  }
   LOCK(&mutex);
-  wake_fd = fd;
+  wake_fd = fds[1];
   wake_pending = 0;
   state = 2;
   wake_owner();
   UNLOCK(&mutex);
+  return fds[0];
 }
+MOONBIT_FFI_EXPORT int hs_bridge_fd_valid(int fd) { return fd >= 0; }
 #endif
 MOONBIT_FFI_EXPORT void hs_bridge_ack(void) {
   LOCK(&mutex);
-#ifdef _WIN32
-  if (wake_pending) {
-    DWORD n;
-    GetOverlappedResult(wake_fd, &wake_overlapped, &n, TRUE);
-  }
-#endif
   wake_pending = 0;
   UNLOCK(&mutex);
 }
@@ -722,13 +740,7 @@ MOONBIT_FFI_EXPORT int hs_bridge_idle(void) {
   int stop = instances == 0 && active_ops == 0 && !commands;
   if (stop) {
     state = 3;
-#ifdef _WIN32
-    wake_fd = NULL;
-    CloseHandle(wake_event);
-    wake_event = NULL;
-#else
-    wake_fd = -1;
-#endif
+    close_wake_fd();
   }
   UNLOCK(&mutex);
   return stop;

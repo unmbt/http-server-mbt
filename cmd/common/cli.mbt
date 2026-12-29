@@ -29,204 +29,166 @@ pub impl Show for CliAction with fn output(self, logger) {
 }
 
 ///|
-/// Build the declarative command specification using `@argparse`.
-pub fn build_command(thin~ : Bool = false) -> @argparse.Command {
-  @argparse.Command(
-    if thin {
-      "http-server-mbt-thin"
-    } else {
-      "http-server-mbt"
-    },
-    about=if thin {
+/// Build the declarative command specification using `@cac`.
+pub fn build_command(thin~ : Bool = false) -> @cac.CAC {
+  let cli = @cac.new(
+    name=if thin { "http-server-mbt-thin" } else { "http-server-mbt" },
+    coerce_numbers=false,
+    allow_negative_numbers=true,
+  )
+  cli.command(
+    "[root]",
+    description=if thin {
       "Native static HTTP server (TLS/proxy require Full)"
     } else {
       "Native static HTTP server"
     },
-    version="\{server_version}",
-    disable_help_flag=true,
-    disable_version_flag=true,
-    flags=[
-      @argparse.FlagArg("help", short='h', long="help", about="Show help"),
-      @argparse.FlagArg(
-        "version",
-        short='v',
-        long="version",
-        about="Show version",
-      ),
-      @argparse.FlagArg("spa", long="spa", about="Fallback to root index.html"),
-      @argparse.FlagArg(
-        "autoIndex",
-        short='i',
-        long="autoIndex",
-        negatable=true,
-        about="Display autoIndex [default: true]",
-      ),
-      @argparse.FlagArg(
-        "showDir",
-        short='d',
-        long="showDir",
-        negatable=true,
-        about="Show directory listings [default: true]",
-      ),
-      @argparse.FlagArg("cors", long="cors", about="Enable CORS headers"),
-      @argparse.FlagArg(
-        "insecure",
-        long="insecure",
-        about="Explicitly disable upstream TLS certificate verification (Full)",
-      ),
-      @argparse.FlagArg(
-        "websocket",
-        long="websocket",
-        about="Enable WebSocket proxy upgrades (Full)",
-      ),
-      @argparse.FlagArg(
-        "gzip",
-        short='g',
-        long="gzip",
-        about="Serve gzip files when possible [default: false]",
-      ),
-      @argparse.FlagArg(
-        "brotli",
-        short='b',
-        long="brotli",
-        about="Serve brotli files when possible [default: false]",
-      ),
-      @argparse.FlagArg(
-        "log-ip",
-        short='l',
-        long="log-ip",
-        about="Log client IP address",
-      ),
-      @argparse.FlagArg(
-        "silent",
-        short='s',
-        long="silent",
-        about="Suppress log messages",
-      ),
-      @argparse.FlagArg(
-        "proxy-all",
-        long="proxy-all",
-        about="Proxy all requests (bypasses local static files)",
-      ),
-    ],
-    options=[
-      @argparse.OptionArg(
-        "port",
-        short='p',
-        long="port",
-        env="PORT",
-        about="Listen TCP port [default: 8080]",
-      ),
-      @argparse.OptionArg(
-        "io-backend",
-        long="io-backend",
-        about="I/O backend: platform, auto, epoll, kqueue, iocp, or io_uring [default: platform]",
-      ),
-      @argparse.OptionArg(
-        "base-url",
-        long="base-url",
-        about="Mount URL prefix [default: /]",
-      ),
-      @argparse.OptionArg(
-        "base-dir",
-        long="base-dir",
-        about="Alias for base-url",
-      ),
-      @argparse.OptionArg(
-        "try-files",
-        long="try-files",
-        about="Custom fallback file relative to root",
-      ),
-      @argparse.OptionArg(
-        "cache",
-        short='c',
-        long="cache",
-        allow_hyphen_values=true,
-        about="Cache duration in seconds or max-age [default: 3600]",
-      ),
-      @argparse.OptionArg(
-        "auth",
-        short='a',
-        long="auth",
-        about="Basic Auth credentials <username:password>",
-      ),
-      @argparse.OptionArg(
-        "cert",
-        long="cert",
-        about="TLS certificate chain file (PEM) — enables HTTPS",
-      ),
-      @argparse.OptionArg("key", long="key", about="TLS private key file (PEM)"),
-      @argparse.OptionArg(
-        "ca-file",
-        long="ca-file",
-        about="Replace embedded upstream trust roots with this PEM file (Full)",
-      ),
-      @argparse.OptionArg(
-        "key-passphrase",
-        long="key-passphrase",
-        env="TLS_KEY_PASSPHRASE",
-        about="Passphrase for encrypted TLS private keys",
-      ),
-      @argparse.OptionArg(
-        "proxy",
-        short='P',
-        long="proxy",
-        about="Fallback proxy URL for unhandled requests",
-      ),
-      @argparse.OptionArg(
-        "proxy-config",
-        long="proxy-config",
-        about="Proxy config file with route matching rules",
-      ),
-    ],
-    positionals=[
-      @argparse.PositionArg(
-        "root",
-        about="Filesystem root [default: .]",
-        num_args=@argparse.ValueRange(lower=0, upper=1),
-      ),
-    ],
   )
+  |> ignore
+  cli
+  .option("--spa", "Fallback to root index.html")
+  .option("-i, --autoIndex", "Display autoIndex", default=Json::boolean(true))
+  .option(
+    "-d, --showDir",
+    "Show directory listings",
+    default=Json::boolean(true),
+  )
+  .option("--cors", "Enable CORS headers")
+  .option(
+    "--insecure", "Explicitly disable upstream TLS certificate verification (Full)",
+  )
+  .option("--websocket", "Enable WebSocket proxy upgrades (Full)")
+  .option("-g, --gzip", "Serve gzip files when possible")
+  .option("-b, --brotli", "Serve brotli files when possible")
+  .option("-l, --log-ip", "Log client IP address")
+  .option("-s, --silent", "Suppress log messages")
+  .option("--proxy-all", "Proxy all requests (bypasses local static files)")
+  .option(
+    "-p, --port <port>",
+    "Listen TCP port [default: 8080]",
+    option_type=String,
+  )
+  .option(
+    "--io-backend <backend>",
+    "I/O backend: platform, auto, epoll, kqueue, iocp, or io_uring [default: platform]",
+    option_type=String,
+  )
+  .option(
+    "--base-url <url>",
+    "Mount URL prefix [default: /]",
+    option_type=String,
+  )
+  .option("--base-dir <dir>", "Alias for base-url", option_type=String)
+  .option(
+    "--try-files <file>",
+    "Custom fallback file relative to root",
+    option_type=String,
+  )
+  .option(
+    "-c, --cache <seconds>",
+    "Cache duration in seconds or max-age [default: 3600]",
+    option_type=String,
+  )
+  .option(
+    "-a, --auth <credentials>",
+    "Basic Auth credentials <username:password>",
+    option_type=String,
+  )
+  .option(
+    "--cert <file>",
+    "TLS certificate chain file (PEM) — enables HTTPS",
+    option_type=String,
+  )
+  .option("--key <file>", "TLS private key file (PEM)", option_type=String)
+  .option(
+    "--ca-file <file>",
+    "Replace embedded upstream trust roots with this PEM file (Full)",
+    option_type=String,
+  )
+  .option(
+    "--key-passphrase <passphrase>",
+    "Passphrase for encrypted TLS private keys",
+    option_type=String,
+  )
+  .option(
+    "-P, --proxy <url>",
+    "Fallback proxy URL for unhandled requests",
+    option_type=String,
+  )
+  .option(
+    "--proxy-config <file>",
+    "Proxy config file with route matching rules",
+    option_type=String,
+  )
+  .help()
+  .version("\{server_version}", custom_flags="-v, --version")
 }
 
 ///|
-/// Parse CLI arguments and validate configuration before server startup.
-pub fn parse_cli(
+fn fallback_env(
+  cli_val : String?,
+  get_env : (String) -> String?,
+  name : String,
+) -> String? {
+  match cli_val {
+    Some(_) => cli_val
+    None =>
+      match get_env(name) {
+        Some(val) if !val.is_empty() => Some(val)
+        _ => None
+      }
+  }
+}
+
+///|
+fn parse_cli_with_env(
   args : ArrayView[String],
   thin~ : Bool = false,
+  get_env : (String) -> String?,
 ) -> Result[CliAction, String] {
   let cmd = build_command(thin~)
-  let matches = cmd.parse(argv=args) catch {
+  let outcome = cmd.parse(argv=args.to_owned(), run=false) catch {
     err => return Err(err.to_string())
   }
-  if matches.flags.get("help") == Some(true) {
-    return Ok(CliAction::Help(cmd.render_help()))
-  }
-  if matches.flags.get("version") == Some(true) {
-    return Ok(CliAction::Version("\{server_version}"))
+  let ctx = match outcome {
+    Help(text) => return Ok(CliAction::Help(text))
+    Version(_) => return Ok(CliAction::Version("\{server_version}"))
+    Matched(ctx) => ctx
   }
 
+  let cli_cert = ctx.string("cert")
+  let cli_key = ctx.string("key")
+  let cli_key_passphrase = ctx.string("keyPassphrase")
+  let cli_ca_file = ctx.string("caFile")
+  let cli_insecure = ctx.bool("insecure")
+  let cli_proxy = ctx.string("proxy")
+  let cli_proxy_all = ctx.bool("proxyAll")
+  let cli_proxy_config = ctx.string("proxyConfig")
+  let cli_websocket = ctx.bool("websocket")
+
   if thin {
-    if first_value(matches, "cert") is Some(_) ||
-      first_value(matches, "key") is Some(_) ||
-      first_value(matches, "key-passphrase") is Some(_) ||
-      first_value(matches, "ca-file") is Some(_) ||
-      matches.flags.get("insecure") == Some(true) {
+    if cli_cert is Some(_) ||
+      cli_key is Some(_) ||
+      cli_key_passphrase is Some(_) ||
+      cli_ca_file is Some(_) ||
+      cli_insecure {
       return Err(
         "TLS is not supported in thin build; use http-server-mbt (full build)",
       )
     }
-    if first_value(matches, "proxy") is Some(_) ||
-      matches.flags.get("proxy-all") == Some(true) ||
-      first_value(matches, "proxy-config") is Some(_) ||
-      matches.flags.get("websocket") == Some(true) {
+    if cli_proxy is Some(_) ||
+      cli_proxy_all ||
+      cli_proxy_config is Some(_) ||
+      cli_websocket {
       return Err(
         "Proxy is not supported in thin build; use http-server-mbt (full build)",
       )
     }
   }
-  // 1. Port
-  let port = match first_value(matches, "port") {
+
+  // 1. Port (CLI option takes precedence over PORT env var)
+  let raw_port = fallback_env(ctx.string("port"), get_env, "PORT")
+  let port = match raw_port {
     Some(val) =>
       match parse_port(val) {
         Some(p) => p
@@ -239,22 +201,22 @@ pub fn parse_cli(
   }
 
   // 2. Root positional
-  let root = first_value(matches, "root").unwrap_or(".")
+  let root = ctx.arg("root").unwrap_or(".")
 
   // Native I/O backend. Capability and platform checks happen when the
   // engine opens, before the listener is created.
-  let io_backend = first_value(matches, "io-backend").unwrap_or("platform")
+  let io_backend = ctx.string("ioBackend").unwrap_or("platform")
 
   // 3. Base URL / Base Dir
-  let raw_base_url = first_value(matches, "base-url")
-  let raw_base_dir = first_value(matches, "base-dir")
+  let raw_base_url = ctx.string("baseUrl")
+  let raw_base_dir = ctx.string("baseDir")
   let base_url = @core.resolve_base_url(raw_base_url, raw_base_dir) catch {
     err => return Err(err.to_string())
   }
 
   // 4. SPA & Try-Files
-  let spa = matches.flags.get("spa").unwrap_or(false)
-  let try_files = first_value(matches, "try-files")
+  let spa = ctx.bool("spa")
+  let try_files = ctx.string("tryFiles")
   if spa && try_files is Some(_) {
     return Err(
       "cannot specify both --spa and --try-files (mutual exclusion violation)",
@@ -262,11 +224,11 @@ pub fn parse_cli(
   }
 
   // 5. autoIndex & showDir
-  let auto_index = matches.flags.get("autoIndex").unwrap_or(true)
-  let show_dir = matches.flags.get("showDir").unwrap_or(true)
+  let auto_index = ctx.bool("autoIndex", default=true)
+  let show_dir = ctx.bool("showDir", default=true)
 
   // 6. Cache
-  let (cache_seconds, cache_control) = match first_value(matches, "cache") {
+  let (cache_seconds, cache_control) = match ctx.string("cache") {
     Some(val) =>
       match parse_cache(val) {
         Ok(c) => c
@@ -276,12 +238,12 @@ pub fn parse_cli(
   }
 
   // 7. CORS & Compression
-  let cors = matches.flags.get("cors").unwrap_or(false)
-  let gzip = matches.flags.get("gzip").unwrap_or(false)
-  let brotli = matches.flags.get("brotli").unwrap_or(false)
+  let cors = ctx.bool("cors")
+  let gzip = ctx.bool("gzip")
+  let brotli = ctx.bool("brotli")
 
   // 8. Auth
-  let basic_auth = match first_value(matches, "auth") {
+  let basic_auth = match ctx.string("auth") {
     Some(val) =>
       match parse_auth(val) {
         Ok(a) => Some(a)
@@ -291,23 +253,26 @@ pub fn parse_cli(
   }
 
   // 9. Logging
-  let log_ip = matches.flags.get("log-ip").unwrap_or(false)
-  let silent = matches.flags.get("silent").unwrap_or(false)
+  let log_ip = ctx.bool("logIp")
+  let silent = ctx.bool("silent")
 
   // 10. TLS (D-08): cert+key enable HTTPS serving; passphrase may come from
   // the TLS_KEY_PASSPHRASE environment variable or the CLI option.
-  let cert_file = first_value(matches, "cert")
-  let key_file = first_value(matches, "key")
-  let key_passphrase = first_value(matches, "key-passphrase")
+  let cert_file = cli_cert
+  let key_file = cli_key
+  let key_passphrase = if thin {
+    None
+  } else {
+    fallback_env(cli_key_passphrase, get_env, "TLS_KEY_PASSPHRASE")
+  }
 
   // 11. Proxy arguments
-  let proxy = first_value(matches, "proxy")
-  let proxy_all_flag = matches.flags.get("proxy-all").unwrap_or(false)
-  if proxy_all_flag && proxy is None {
+  let proxy = cli_proxy
+  if cli_proxy_all && proxy is None {
     return Err("--proxy-all requires --proxy to be configured")
   }
-  let proxy_all = if proxy_all_flag { proxy } else { None }
-  let proxy_config = first_value(matches, "proxy-config")
+  let proxy_all = if cli_proxy_all { proxy } else { None }
+  let proxy_config = cli_proxy_config
 
   // 12. Construct Config
   let mut config = @core.Config::default(root)
@@ -331,9 +296,9 @@ pub fn parse_cli(
     cert_file,
     key_file,
     key_passphrase,
-    ca_file: first_value(matches, "ca-file"),
-    secure: !matches.flags.get("insecure").unwrap_or(false),
-    websocket: matches.flags.get("websocket").unwrap_or(false),
+    ca_file: cli_ca_file,
+    secure: !cli_insecure,
+    websocket: cli_websocket,
     proxy,
     proxy_all,
     proxy_config,
@@ -345,4 +310,13 @@ pub fn parse_cli(
   }
 
   Ok(CliAction::Run(config, port))
+}
+
+///|
+/// Parse CLI arguments and validate configuration before server startup.
+pub fn parse_cli(
+  args : ArrayView[String],
+  thin~ : Bool = false,
+) -> Result[CliAction, String] {
+  parse_cli_with_env(args, thin~, name => @env.get_env_var(name))
 }

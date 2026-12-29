@@ -78,15 +78,17 @@ async fn net_test_get(
   port : Int32,
   host_hdr : String,
 ) -> (Int32, Map[String, String], Bytes) {
-  let addr = @socket.Addr::new(0x7F000001, port)
+  let addr = @socket.Addr(@socket.IpAddr::v4(0x7F000001U), port.to_uint16())
   let conn = @socket.Tcp::connect(addr)
   defer conn.close()
 
   conn.write(
-    "GET /hello.txt HTTP/1.1\r\nHost: \{host_hdr}\r\nConnection: close\r\n\r\n",
+    @utf8.encode(
+      "GET /hello.txt HTTP/1.1\r\nHost: \{host_hdr}\r\nConnection: close\r\n\r\n",
+    ),
   )
-  let status_line = match conn.read_until("\r\n") {
-    Some(s) => s
+  let status_line = match conn.read_until(b"\r\n") {
+    Some(s) => @utf8.decode_lossy(s)
     None => abort("missing status line")
   }
   let status = fi_parse_status(status_line)
@@ -259,12 +261,14 @@ async test "C034: Idle timeout configuration and request lifecycle (.01 - .06)" 
   let cfg_1s = { ..base_cfg, idle_timeout_ms: 1000, }
   @server.with_server_at(cfg_1s, 0, async fn(server) {
     let port = server.port()
-    let conn = @socket.Tcp::connect(@socket.Addr::new(0x7F000001, port))
+    let conn = @socket.Tcp::connect(
+      @socket.Addr(@socket.IpAddr::v4(0x7F000001U), port.to_uint16()),
+    )
     defer conn.close()
     // At 200ms, connection is still alive
     @async.sleep(200)
     // Now wait for server-initiated idle disconnect
-    let read_res = @async.with_timeout_opt(3500, () => conn.read_some())
+    let read_res = @async.with_timeout_opt(3500, () => conn.read())
     assert_true(read_res is Some(None))
   })
 
@@ -375,14 +379,14 @@ async test "C038: Proxy Config — non-matching static local serving and fallbac
   @server.with_server_at(cfg_local, 0, async fn(server) {
     defer server.stop()
     let port = server.port()
-    let addr = @socket.Addr::new(0x7F000001, port)
+    let addr = @socket.Addr(@socket.IpAddr::v4(0x7F000001U), port.to_uint16())
     let conn = @socket.Tcp::connect(addr)
     defer conn.close()
     conn.write(
-      "GET /file HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+      b"GET /file HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
     )
-    let status_line = match conn.read_until("\r\n") {
-      Some(s) => s
+    let status_line = match conn.read_until(b"\r\n") {
+      Some(s) => @utf8.decode_lossy(s)
       None => abort("missing status line")
     }
     assert_eq(fi_parse_status(status_line), 200)
@@ -392,8 +396,7 @@ async test "C038: Proxy Config — non-matching static local serving and fallbac
       None => 0
     }
     let body = conn.read_exactly(content_len)
-    let expected = @fs.read_file("testdata/fixtures/root/file")
-      .text()
+    let expected = @fs.read_text("testdata/fixtures/root/file")
       .trim()
       .to_owned()
     assert_eq(@utf8.decode_lossy(body).trim().to_owned(), expected)
@@ -455,27 +458,29 @@ test "C039: Proxy Options — options configuration and upstream scheme validati
 
 ///|
 async test "C037: Live ProxyAll routes every request through proxy target" {
-  let target_server = @socket.TcpServer(@socket.Addr::new(0, 0))
+  let target_server = @socket.TcpServer(@socket.Addr(@socket.IpAddr::v4(0U), 0))
   defer target_server.close()
-  let target_port = target_server.addr.port()
+  let target_port = target_server.local_addr().port.to_int()
   @async.with_task_group() <| group => {
     let target_task = group.spawn(allow_failure=true, () => {
-      target_server.run_forever((conn, _addr) => {
+      target_server.run_forever(conn => {
         defer conn.close()
-        let req_line = conn.read_until("\r\n").unwrap_or("")
+        let req_line = @utf8.decode_lossy(
+          conn.read_until(b"\r\n").unwrap_or(b""),
+        )
         for ;; {
-          let h = conn.read_until("\r\n").unwrap_or("")
+          let h = @utf8.decode_lossy(conn.read_until(b"\r\n").unwrap_or(b""))
           if h == "" || h == "\r" {
             break
           }
         }
         if req_line.contains("/file") {
           conn.write(
-            "HTTP/1.1 200 OK\r\nContent-Length: 14\r\nContent-Type: text/plain\r\n\r\nremote content",
+            b"HTTP/1.1 200 OK\r\nContent-Length: 14\r\nContent-Type: text/plain\r\n\r\nremote content",
           )
         } else {
           conn.write(
-            "HTTP/1.1 404 Not Found\r\nContent-Length: 18\r\nContent-Type: text/plain\r\n\r\nFile not found. :(",
+            b"HTTP/1.1 404 Not Found\r\nContent-Length: 18\r\nContent-Type: text/plain\r\n\r\nFile not found. :(",
           )
         }
       })
@@ -490,15 +495,18 @@ async test "C037: Live ProxyAll routes every request through proxy target" {
 
     @server.with_server_at(proxy_cfg, 0, async fn(server) {
       let proxy_port = server.port()
-      let addr = @socket.Addr::new(0x7F000001, proxy_port)
+      let addr = @socket.Addr(
+        @socket.IpAddr::v4(0x7F000001U),
+        proxy_port.to_uint16(),
+      )
 
       // /file: local root has "file", but proxy_all must return "remote content"
       let conn1 = @socket.Tcp::connect(addr)
       defer conn1.close()
       conn1.write(
-        "GET /file HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        b"GET /file HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
       )
-      let st1 = conn1.read_until("\r\n").unwrap_or("")
+      let st1 = @utf8.decode_lossy(conn1.read_until(b"\r\n").unwrap_or(b""))
       assert_eq(fi_parse_status(st1), 200)
       let hdrs1 = fi_read_headers(conn1)
       let cl1 = match hdrs1.get("content-length") {
@@ -512,9 +520,9 @@ async test "C037: Live ProxyAll routes every request through proxy target" {
       let conn2 = @socket.Tcp::connect(addr)
       defer conn2.close()
       conn2.write(
-        "GET /does-not-exist HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        b"GET /does-not-exist HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
       )
-      let st2 = conn2.read_until("\r\n").unwrap_or("")
+      let st2 = @utf8.decode_lossy(conn2.read_until(b"\r\n").unwrap_or(b""))
       assert_eq(fi_parse_status(st2), 404)
       let hdrs2 = fi_read_headers(conn2)
       let cl2 = match hdrs2.get("content-length") {
@@ -530,27 +538,29 @@ async test "C037: Live ProxyAll routes every request through proxy target" {
 
 ///|
 async test "C038: Live ProxyConfig route rewrite and local file serving" {
-  let target_server = @socket.TcpServer(@socket.Addr::new(0, 0))
+  let target_server = @socket.TcpServer(@socket.Addr(@socket.IpAddr::v4(0U), 0))
   defer target_server.close()
-  let target_port = target_server.addr.port()
+  let target_port = target_server.local_addr().port.to_int()
   @async.with_task_group() <| group => {
     let target_task = group.spawn(allow_failure=true, () => {
-      target_server.run_forever((conn, _addr) => {
+      target_server.run_forever(conn => {
         defer conn.close()
-        let req_line = conn.read_until("\r\n").unwrap_or("")
+        let req_line = @utf8.decode_lossy(
+          conn.read_until(b"\r\n").unwrap_or(b""),
+        )
         for ;; {
-          let h = conn.read_until("\r\n").unwrap_or("")
+          let h = @utf8.decode_lossy(conn.read_until(b"\r\n").unwrap_or(b""))
           if h == "" || h == "\r" {
             break
           }
         }
         if req_line.contains("/file") {
           conn.write(
-            "HTTP/1.1 200 OK\r\nContent-Length: 12\r\nContent-Type: text/plain\r\n\r\nproxied file",
+            b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\nContent-Type: text/plain\r\n\r\nproxied file",
           )
         } else {
           conn.write(
-            "HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\nnot found",
+            b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\nnot found",
           )
         }
       })
@@ -565,15 +575,18 @@ async test "C038: Live ProxyConfig route rewrite and local file serving" {
 
     @server.with_server_at(proxy_cfg, 0, async fn(server) {
       let proxy_port = server.port()
-      let addr = @socket.Addr::new(0x7F000001, proxy_port)
+      let addr = @socket.Addr(
+        @socket.IpAddr::v4(0x7F000001U),
+        proxy_port.to_uint16(),
+      )
 
       // GET /file: local file hit
       let conn1 = @socket.Tcp::connect(addr)
       defer conn1.close()
       conn1.write(
-        "GET /file HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        b"GET /file HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
       )
-      let st1 = conn1.read_until("\r\n").unwrap_or("")
+      let st1 = @utf8.decode_lossy(conn1.read_until(b"\r\n").unwrap_or(b""))
       assert_eq(fi_parse_status(st1), 200)
       let hdrs1 = fi_read_headers(conn1)
       let cl1 = match hdrs1.get("content-length") {
@@ -581,8 +594,7 @@ async test "C038: Live ProxyConfig route rewrite and local file serving" {
         None => 0
       }
       let body1 = conn1.read_exactly(cl1)
-      let local_file = @fs.read_file("testdata/fixtures/root/file")
-        .text()
+      let local_file = @fs.read_text("testdata/fixtures/root/file")
         .trim()
         .to_owned()
       assert_eq(@utf8.decode_lossy(body1).trim().to_owned(), local_file)
@@ -591,9 +603,9 @@ async test "C038: Live ProxyConfig route rewrite and local file serving" {
       let conn2 = @socket.Tcp::connect(addr)
       defer conn2.close()
       conn2.write(
-        "GET /rewrite/file HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        b"GET /rewrite/file HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
       )
-      let st2 = conn2.read_until("\r\n").unwrap_or("")
+      let st2 = @utf8.decode_lossy(conn2.read_until(b"\r\n").unwrap_or(b""))
       assert_eq(fi_parse_status(st2), 200)
       let hdrs2 = fi_read_headers(conn2)
       let cl2 = match hdrs2.get("content-length") {
@@ -609,27 +621,29 @@ async test "C038: Live ProxyConfig route rewrite and local file serving" {
 
 ///|
 async test "C039: Live Fallback Proxy for unhandled requests" {
-  let target_server = @socket.TcpServer(@socket.Addr::new(0, 0))
+  let target_server = @socket.TcpServer(@socket.Addr(@socket.IpAddr::v4(0U), 0))
   defer target_server.close()
-  let target_port = target_server.addr.port()
+  let target_port = target_server.local_addr().port.to_int()
   @async.with_task_group() <| group => {
     let target_task = group.spawn(allow_failure=true, () => {
-      target_server.run_forever((conn, _addr) => {
+      target_server.run_forever(conn => {
         defer conn.close()
-        let req_line = conn.read_until("\r\n").unwrap_or("")
+        let req_line = @utf8.decode_lossy(
+          conn.read_until(b"\r\n").unwrap_or(b""),
+        )
         for ;; {
-          let h = conn.read_until("\r\n").unwrap_or("")
+          let h = @utf8.decode_lossy(conn.read_until(b"\r\n").unwrap_or(b""))
           if h == "" || h == "\r" {
             break
           }
         }
         if req_line.contains("/remote-only") {
           conn.write(
-            "HTTP/1.1 200 OK\r\nContent-Length: 11\r\nContent-Type: text/plain\r\n\r\nremote only",
+            b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nContent-Type: text/plain\r\n\r\nremote only",
           )
         } else {
           conn.write(
-            "HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\nnot found",
+            b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\nnot found",
           )
         }
       })
@@ -643,24 +657,27 @@ async test "C039: Live Fallback Proxy for unhandled requests" {
 
     @server.with_server_at(proxy_cfg, 0, async fn(server) {
       let proxy_port = server.port()
-      let addr = @socket.Addr::new(0x7F000001, proxy_port)
+      let addr = @socket.Addr(
+        @socket.IpAddr::v4(0x7F000001U),
+        proxy_port.to_uint16(),
+      )
 
       // /file: local hit
       let conn1 = @socket.Tcp::connect(addr)
       defer conn1.close()
       conn1.write(
-        "GET /file HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        b"GET /file HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
       )
-      let st1 = conn1.read_until("\r\n").unwrap_or("")
+      let st1 = @utf8.decode_lossy(conn1.read_until(b"\r\n").unwrap_or(b""))
       assert_eq(fi_parse_status(st1), 200)
 
       // /remote-only: not on local disk, fallback proxy forwards to upstream
       let conn2 = @socket.Tcp::connect(addr)
       defer conn2.close()
       conn2.write(
-        "GET /remote-only HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        b"GET /remote-only HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
       )
-      let st2 = conn2.read_until("\r\n").unwrap_or("")
+      let st2 = @utf8.decode_lossy(conn2.read_until(b"\r\n").unwrap_or(b""))
       assert_eq(fi_parse_status(st2), 200)
       let hdrs2 = fi_read_headers(conn2)
       let cl2 = match hdrs2.get("content-length") {
@@ -684,17 +701,20 @@ async test "C040: WebSocket proxy upgrade, echo, and error handling (.01 - .04)"
   // .01: Proxy + WebSocket enabled registers upgrade capability and echoes messages
   @async.with_task_group() <| group => {
     let target_server = @http.Server(@socket.Addr::parse("127.0.0.1:0"))
-    let target_port = target_server.addr.port()
+    let target_port = target_server.local_addr().port.to_int()
     group.spawn_bg() <| () => {
       defer target_server.close()
-      let (conn, _) = target_server.accept()
+      let conn = target_server.accept()
       defer conn.close()
       let req = conn.read_request()
       let ws = @websocket.from_http_server(req, conn)
       defer ws.close()
       let msg = ws.recv()
-      let content = msg.read_all().text()
-      ws..start_message(msg.kind)..write("Echo: " + content).end_message()
+      let content = msg.text.read_all()
+      ws
+      ..start_message(msg.kind)
+      ..write(@utf8.encode("Echo: " + content))
+      .end_message()
       try {
         let _ = ws.recv()
       } catch {
@@ -716,7 +736,7 @@ async test "C040: WebSocket proxy upgrade, echo, and error handling (.01 - .04)"
 
       client_ws.send_text("Hello WebSocket!")
       let resp = client_ws.recv()
-      assert_eq(resp.read_all().text(), "Echo: Hello WebSocket!")
+      assert_eq(resp.text.read_all(), "Echo: Hello WebSocket!")
       client_ws.send_close() catch {
         _ => ()
       }
@@ -804,7 +824,7 @@ async test "C041: CLI configuration mapping, headers, port, and MIME parity" {
   assert_eq(cfg_port.port, 8090)
 
   // .02 .types file loading into mime_types map
-  let types_text = @fs.read_file("testdata/fixtures/custom_mime_type.types").text()
+  let types_text = @fs.read_text("testdata/fixtures/custom_mime_type.types")
   let types_map = @core.parse_types(types_text)
   assert_eq(types_map.get("opml"), Some("application/secret"))
 
@@ -819,13 +839,13 @@ async test "C041: CLI configuration mapping, headers, port, and MIME parity" {
   @server.with_server_at(cfg_inline, 0, async fn(server) {
     defer server.stop()
     let port = server.port()
-    let addr = @socket.Addr::new(0x7F000001, port)
+    let addr = @socket.Addr(@socket.IpAddr::v4(0x7F000001U), port.to_uint16())
     let conn = @socket.Tcp::connect(addr)
     defer conn.close()
     conn.write(
-      "GET /custom_mime_type.opml HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+      b"GET /custom_mime_type.opml HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
     )
-    let _ = conn.read_until("\r\n")
+    let _ = conn.read_until(b"\r\n")
     let hdrs = fi_read_headers(conn)
     assert_eq(hdrs.get("content-type"), Some("application/x-my-type"))
   })

@@ -1,8 +1,8 @@
 ----
 import {
-  "moonbitlang/async@0.22.7",
-  "moonbitlang/async@0.22.7/fs",
-  "moonbitlang/async@0.22.7/shell",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
 }
 ----
 
@@ -28,7 +28,13 @@ async fn check_directory(path : String) -> Int {
       } else {
         []
       }
-      @shell.Cmd("moon", ["check", child, "--deny-warn", "--warn-list", "-cancellable_defer-deprecated_syntax", ..target]).run()
+      ignore(
+        @process.run(
+          "moon",
+          ["check", child, "--deny-warn", ..target],
+          accepted_exit_code=code => code == 0,
+        ),
+      )
       checked += 1
     }
   }
@@ -37,7 +43,13 @@ async fn check_directory(path : String) -> Int {
 
 ///|
 async fn main {
-  @shell.Cmd("moon", ["check", "build.mbtx", "--deny-warn", "--warn-list", "-cancellable_defer-deprecated_syntax"]).run()
+  ignore(
+    @process.run(
+      "moon",
+      ["check", "build.mbtx", "--deny-warn"],
+      accepted_exit_code=code => code == 0,
+    ),
+  )
   let count = check_directory("scripts")
   println("Checked build.mbtx and \{count} maintained scripts")
 }

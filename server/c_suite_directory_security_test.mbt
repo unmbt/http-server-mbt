@@ -24,11 +24,11 @@ async fn dirsec_request(
   headers : Array[(String, String)],
   meth~ : String = "GET",
 ) -> (Int32, Map[String, String], Bytes) {
-  let addr = @socket.Addr::new(0x7F000001, port)
+  let addr = @socket.Addr(@socket.IpAddr::v4(0x7F000001U), port.to_uint16())
   let conn = @socket.Tcp::connect(addr)
   defer conn.close()
 
-  let sb = StringBuilder(size_hint=256)
+  let sb = StringBuilder(capacity=256)
   sb.write_string("\{meth} \{raw_path} HTTP/1.1\r\nConnection: close\r\n")
   let mut has_host = false
   for h in headers {
@@ -42,10 +42,10 @@ async fn dirsec_request(
     sb.write_string("Host: localhost\r\n")
   }
   sb.write_string("\r\n")
-  conn.write(sb.to_string())
+  conn.write(@utf8.encode(sb.to_string()))
 
-  let status_line = match conn.read_until("\r\n") {
-    Some(s) => s
+  let status_line = match conn.read_until(b"\r\n") {
+    Some(s) => @utf8.decode_lossy(s)
     None => abort("dirsec_request: missing status line")
   }
   let status = fi_parse_status(status_line)

@@ -1,9 +1,8 @@
 ///|
 async fn verify_http(port : Int) -> Unit {
-  let client=@http.Client("http://127.0.0.1:\{port}")
-  defer client.close()
-  assert_eq(client.get("/hello.txt").code,200)
-  assert_eq(client.read_all().binary(),b"hello consumer\n")
+  let (resp, body) = @http.get("http://127.0.0.1:\{port}/hello.txt")
+  assert_eq(resp.code, 200)
+  assert_eq(body.binary(), b"hello consumer\n")
 }
 
 ///|

@@ -1,16 +1,19 @@
 import {
-  "moonbitlang/async",
-  "moonbitlang/async/socket",
-  "moonbitlang/async/io",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/socket",
+  "moonbitlang/core/async/io",
+  "moonbitlang/core/encoding/utf8",
   "unmbt/http-server-mbt/core",
   "unmbt/http-server-mbt/internal/static_plan" @plan,
   "unmbt/http-server-mbt/internal/native",
 }
 
 import {
-  "moonbitlang/async",
-  "moonbitlang/async/fs",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
 } for "test"
+
+pkgtype(kind: "library")
 
 options(
   targets: { "*.mbt": [ "native" ] },

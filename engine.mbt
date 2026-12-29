@@ -100,36 +100,31 @@ async fn StaticEngine::plan_request(
         let base = request.target.length() * 32 + 16384
         self.runtime.reserve(directory=true, base)
         charge += base
-        let dir = self.open_file(path)
-        defer dir.close()
-        let (names, name_charge) = dir.names(
+        let (raw_entries, entry_charge) = self.root.list_entries(
+          self.relative(path),
           self.config.limits.directory_metadata_bytes.to_int64(),
+          show_dotfiles=self.config.show_dotfiles,
         )
-        charge += name_charge
-        let entries : Array[@plan.ListingEntry] = []
-        for name in names {
-          if !self.config.show_dotfiles && name.has_prefix(".") {
-            continue
-          }
-          let file = self.open_file(path + "/" + name) catch {
-            @native.NativeError::Missing => continue
-            e => raise e
-          }
-          entries.push({
-            name,
-            is_dir: file.kind == 2,
-            size: if file.kind == 2 {
-              0L
-            } else {
-              file.size
-            },
-            mtime_sec: file.mtime,
-            is_companion: false,
-            has_br: false,
-            has_gz: false,
-          })
-          file.close()
-        }
+        charge += entry_charge
+        let entries : Array[@plan.ListingEntry] = Array::makei(
+          raw_entries.length(),
+          i => {
+            let e = raw_entries[i]
+            {
+              name: e.name,
+              is_dir: e.kind == 2,
+              size: if e.kind == 2 {
+                0L
+              } else {
+                e.size
+              },
+              mtime_sec: e.mtime,
+              is_companion: false,
+              has_br: false,
+              has_gz: false,
+            }
+          },
+        )
         complete(entries)
       }
       Next => return Next

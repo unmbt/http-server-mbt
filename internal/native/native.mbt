@@ -44,6 +44,7 @@ pub extern "C" fn try_acquire_body(bytes : Int32) -> Bool = "hs_io_body_acquire"
 pub extern "C" fn release_body(bytes : Int32) = "hs_io_body_release"
 
 ///|
+#borrow(socket)
 pub extern "C" fn shutdown_write(socket : @types.Fd) -> Bool = "hs_io_shutdown_write"
 
 ///|
@@ -53,7 +54,10 @@ extern "C" fn pool_free(pool : Pool) = "hs_io_pool_free"
 extern "C" fn acknowledge(pool : Pool) = "hs_io_ack"
 
 ///|
-#borrow(path)
+extern "C" fn wake_pipe(pool : Pool) = "hs_io_wake"
+
+///|
+#borrow(path, socket)
 extern "C" fn submit(
   pool : Pool,
   operation : Int32,
@@ -98,6 +102,15 @@ extern "C" fn take_directory_charge(job : Job) -> Int32 = "hs_io_take_directory_
 extern "C" fn name(job : Job, index : Int32) -> Bytes = "hs_io_name"
 
 ///|
+extern "C" fn entry_kind(job : Job, index : Int32) -> Int32 = "hs_io_entry_kind"
+
+///|
+extern "C" fn entry_size(job : Job, index : Int32) -> Int64 = "hs_io_entry_size"
+
+///|
+extern "C" fn entry_time(job : Job, index : Int32) -> Int64 = "hs_io_entry_time"
+
+///|
 extern "C" fn job_free(job : Job) = "hs_io_job_free"
 
 ///|
@@ -119,11 +132,13 @@ extern "C" fn no_file() -> Handle = "hs_io_no_file"
 extern "C" fn pool_new_with_backend(
   workers : Int32,
   capacity : Int32,
-  notify : @types.Fd,
   body : Int32,
   directory : Int32,
   backend : Int32,
 ) -> Pool = "hs_io_pool_new"
+
+///|
+extern "C" fn pool_read_fd(pool : Pool) -> @types.Fd = "hs_io_pool_read_fd"
 
 ///|
 extern "C" fn backend_supported(backend : Int32) -> Bool = "hs_io_backend_supported"
@@ -135,14 +150,7 @@ pub extern "C" fn io_uring_available() -> Bool = "hs_io_uring_available"
 pub extern "C" fn io_uring_capabilities() -> UInt32 = "hs_io_uring_capabilities"
 
 ///|
-#cfg(platform="windows")
-extern "C" fn no_socket() -> @types.Fd = "hs_io_no_file"
-
-///|
-#cfg(not(platform="windows"))
-fn no_socket() -> @types.Fd {
-  0
-}
+extern "C" fn no_socket() -> @types.Fd = "hs_io_no_socket"
 
 ///|
 pub suberror NativeError {
@@ -157,12 +165,20 @@ pub suberror NativeError {
 }
 
 ///|
+pub struct DirEntry {
+  name : String
+  kind : Int32
+  size : Int64
+  mtime : Int64
+}
+
+///|
 pub struct Runtime {
   pool : Pool
-  reader : @pipe.PipeRead
-  writer : @pipe.PipeWrite
-  gate : @async.Mutex
-  idle : @async.CondVar
+  reader : @raw_fd.RawFdStream
+  notify : @async.Cond
+  mut reading_pipe : Bool
+  idle : @async.Cond
   mut active : Int32
   mut closing : Bool
   mut closed : Bool
@@ -171,15 +187,14 @@ pub struct Runtime {
 }
 
 ///|
-pub fn Runtime::new(
+pub async fn Runtime::new(
   workers~ : Int32,
   capacity~ : Int32,
   body_bytes~ : Int32 = 67108864,
   directory_bytes~ : Int32 = 67108864,
   connections~ : Int32 = 1024,
   backend~ : String = "platform",
-) -> Runtime raise {
-  let (reader, writer) = @pipe.pipe()
+) -> Runtime {
   let backend_code = match backend {
     "platform" => 0
     "auto" => if io_uring_available() { 1 } else { 0 }
@@ -190,30 +205,23 @@ pub fn Runtime::new(
     _ => 5
   }
   if backend_code == 5 || !backend_supported(backend_code) {
-    reader.close()
-    writer.close()
     raise Unsupported
   }
   let pool = pool_new_with_backend(
-    workers,
-    capacity,
-    writer.fd(),
-    body_bytes,
-    directory_bytes,
-    backend_code,
+    workers, capacity, body_bytes, directory_bytes, backend_code,
   )
   if pool_null(pool) {
-    reader.close()
-    writer.close()
     raise Overloaded
   }
+  errdefer pool_free(pool)
+  let reader = @raw_fd.RawFdStream(pool_read_fd(pool))
   connection_limit(pool, connections)
   {
     pool,
     reader,
-    writer,
-    gate: @async.Mutex(),
-    idle: @async.CondVar::Cond(),
+    notify: @async.Cond(),
+    reading_pipe: false,
+    idle: @async.Cond(),
     active: 0,
     closing: false,
     closed: false,
@@ -248,22 +256,27 @@ pub fn Runtime::release(
 }
 
 ///|
-async fn Runtime::wait_once(self : Runtime, job : Job) -> Unit {
-  self.gate.acquire()
-  // A cancelled native read can interrupt the pipe wait.  Keep the gate
-  // balanced so the cancellation cleanup and later requests can continue to
-  // observe worker notifications.
-  defer self.gate.release()
-  if !done(job) {
-    ignore(self.reader.read_exactly(1))
-    acknowledge(self.pool)
-  }
-}
-
-///|
 async fn Runtime::wait(self : Runtime, job : Job) -> Unit {
   while !done(job) {
-    self.wait_once(job)
+    if self.reading_pipe {
+      self.notify.wait()
+    } else {
+      self.reading_pipe = true
+      // A cancelled native read can interrupt the pipe wait. Keep the leader
+      // flag balanced and broadcast so followers elect a new leader or observe
+      // their completed jobs immediately without serializing on a mutex.
+      defer {
+        self.reading_pipe = false
+        self.notify.broadcast()
+      }
+      if !done(job) {
+        let mut acked = false
+        defer (if !acked { wake_pipe(self.pool) })
+        ignore(self.reader.read_exactly(1))
+        acknowledge(self.pool)
+        acked = true
+      }
+    }
   }
 }
 
@@ -311,7 +324,7 @@ pub fn Runtime::stop(self : Runtime) -> Unit {
 }
 
 ///|
-pub async fn Runtime::close(self : Runtime) -> Unit {
+pub async fn Runtime::close(self : Runtime) -> Unit nocancel {
   if self.closed {
     return
   }
@@ -327,7 +340,6 @@ pub async fn Runtime::close(self : Runtime) -> Unit {
       self.closed = true
       pool_free(self.pool)
       self.reader.close()
-      self.writer.close()
     }
   })
 }
@@ -342,7 +354,7 @@ pub struct File {
   mut closed : Bool
   mut closing : Bool
   mut active : Int32
-  idle : @async.CondVar
+  idle : @async.Cond
   priv jobs : Map[Int32, Job]
   mut next_id : Int32
 }
@@ -358,7 +370,7 @@ fn File::wrap(runtime : Runtime, handle : Handle) -> File {
     closed: false,
     closing: false,
     active: 0,
-    idle: @async.CondVar::Cond(),
+    idle: @async.Cond(),
     jobs: Map([]),
     next_id: 0,
   }
@@ -457,6 +469,49 @@ pub async fn File::names(self : File, budget : Int64) -> (Array[String], Int32) 
 }
 
 ///|
+/// Enumerate a directory anchored under this root handle in a single worker job,
+/// collecting entry metadata directly and validating symlinks/reparse points
+/// against the root boundary.
+pub async fn File::list_entries(
+  self : File,
+  relative : String,
+  budget : Int64,
+  show_dotfiles~ : Bool = true,
+) -> (Array[DirEntry], Int32) {
+  if relative.contains("\u0000") ||
+    relative.has_prefix("/") ||
+    relative.has_prefix("\\") ||
+    relative.contains(":") {
+    raise Forbidden
+  }
+  for part in relative.split("/") {
+    if part == ".." {
+      raise Forbidden
+    }
+  }
+  self.run(
+    5,
+    relative,
+    budget,
+    if show_dotfiles {
+      1
+    } else {
+      0
+    },
+    no_socket(),
+    job => {
+      let entries = Array::makei(names_count(job), i => {
+        name: @utf8.decode_lossy(name(job, i)),
+        kind: entry_kind(job, i),
+        size: entry_size(job, i),
+        mtime: entry_time(job, i),
+      })
+      (entries, take_directory_charge(job))
+    },
+  )
+}
+
+///|
 /// None means the kernel path is unsupported before sending any of this chunk.
 pub async fn File::send(
   self : File,
@@ -471,7 +526,7 @@ pub async fn File::send(
 }
 
 ///|
-pub async fn File::close(self : File) -> Unit {
+pub async fn File::close(self : File) -> Unit nocancel {
   self.closing = true
   for job in self.jobs.values() {
     cancel(job)

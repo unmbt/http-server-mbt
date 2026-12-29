@@ -1,8 +1,8 @@
 ----
 import {
-  "moonbitlang/async@0.22.7",
-  "moonbitlang/async@0.22.7/fs",
-  "moonbitlang/async@0.22.7/shell",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
   "moonbitlang/core/env",
   "moonbitlang/core/json",
 }
@@ -56,29 +56,54 @@ async fn main {
   let sha = @env.get_env_var("GITHUB_SHA").unwrap()
   let run = @env.get_env_var("GITHUB_RUN_ID").unwrap()
   let repo = @env.get_env_var("GITHUB_REPOSITORY").unwrap()
-  let version_result = @shell.Cmd("moon", [
-    "run", "scripts/maintenance/gen_version.mbtx", "--print", "moon.mod",
-  ]).output()
-  version_result.check()
-  let version = version_result.stdout().trim().to_owned()
-  let head = @shell.Cmd("git", ["rev-parse", "HEAD"]).output()
-  head.check()
-  validate_identity(git_ref, version, head.stdout().trim().to_owned(), sha)
-  let tag = @shell.Cmd("git", ["rev-parse", git_ref + "^{commit}"]).output()
-  tag.check()
-  assert_eq(tag.stdout().trim(), sha)
-  @shell.Cmd("moon", ["run", "scripts/maintenance/gen_version.mbtx", "--check"]).run()
+  let version_result = @process.run(
+    "moon",
+    ["run", "scripts/maintenance/gen_version.mbtx", "--print", "moon.mod"],
+    stdout=Collect,
+    stderr=Collect,
+    accepted_exit_code=code => code == 0,
+  )
+  let version = version_result.stdout_text().trim().to_owned()
+  let head = @process.run(
+    "git",
+    ["rev-parse", "HEAD"],
+    stdout=Collect,
+    stderr=Collect,
+    accepted_exit_code=code => code == 0,
+  )
+  validate_identity(git_ref, version, head.stdout_text().trim().to_owned(), sha)
+  let tag = @process.run(
+    "git",
+    ["rev-parse", git_ref + "^{commit}"],
+    stdout=Collect,
+    stderr=Collect,
+    accepted_exit_code=code => code == 0,
+  )
+  assert_eq(tag.stdout_text().trim(), sha)
+  ignore(
+    @process.run(
+      "moon",
+      ["run", "scripts/maintenance/gen_version.mbtx", "--check"],
+      accepted_exit_code=code => code == 0,
+    ),
+  )
   let args = @env.args()
   if args.length() == 2 && args[1] == "--check-tag" {
     println("Release tag and source versions agree.")
     return
   }
   assert_eq(args.length(), 1)
-  @shell.Cmd("moon", ["run", "scripts/release/verify_candidates.mbtx"]).run()
+  ignore(
+    @process.run(
+      "moon",
+      ["run", "scripts/release/verify_candidates.mbtx"],
+      accepted_exit_code=code => code == 0,
+    ),
+  )
   @fs.mkdir("target/release", recursive=true)
   for dir in @fs.readdir("target/verified-candidates") {
     let root = "target/verified-candidates/" + dir
-    let manifest = @json.parse(@fs.read_file(root + "/manifest.json").text())
+    let manifest = @json.parse(@fs.read_text(root + "/manifest.json"))
     guard manifest
       is { "os": String(os), "actions_run": String(source_run), .. } else {
       fail("missing release provenance")
@@ -87,16 +112,16 @@ async fn main {
     let (platform, cli_platform, extension) = platform_files(os, version)
     let archive = "unmbt-http-server-mbt-" + platform + "-" + version + ".tgz"
     require_artifact(manifest, "node/" + archive)
-    @fs.write_file(
+    @fs.write_binary(
       "target/release/" + archive,
-      @fs.read_file(root + "/node/" + archive),
+      @fs.read_binary(root + "/node/" + archive),
     )
     for name in ["http-server-mbt", "http-server-mbt-thin"] {
       let filename = name + "-" + cli_platform + extension
       require_artifact(manifest, "cli/" + filename)
-      @fs.write_file(
+      @fs.write_binary(
         "target/release/" + filename,
-        @fs.read_file(root + "/cli/" + filename),
+        @fs.read_binary(root + "/cli/" + filename),
       )
       let flavor = if name.has_suffix("-thin") { "thin" } else { "full" }
       let cli_archive = "target/release/cli-" +
@@ -104,47 +129,59 @@ async fn main {
         "-" +
         cli_platform +
         ".tar.gz"
-      @shell.Cmd("tar", [
-        "-czf",
-        cli_archive,
-        "-C",
-        root + "/cli",
-        filename,
-        "licenses",
-      ]).run()
-      @shell.Cmd("moon", [
-        "run", "scripts/check/check_licenses.mbtx", "--archive", cli_archive, "licenses",
-      ]).run()
+      ignore(
+        @process.run(
+          "tar",
+          ["-czf", cli_archive, "-C", root + "/cli", filename, "licenses"],
+          accepted_exit_code=code => code == 0,
+        ),
+      )
+      ignore(
+        @process.run(
+          "moon",
+          [
+            "run", "scripts/check/check_licenses.mbtx", "--archive", cli_archive,
+            "licenses",
+          ],
+          accepted_exit_code=code => code == 0,
+        ),
+      )
     }
-    @shell.Cmd("tar", [
-      "-czf",
-      "target/release/licenses-" + cli_platform + ".tar.gz",
-      "-C",
-      root,
-      "licenses",
-    ]).run()
+    ignore(
+      @process.run(
+        "tar",
+        [
+          "-czf",
+          "target/release/licenses-" + cli_platform + ".tar.gz",
+          "-C",
+          root,
+          "licenses",
+        ],
+        accepted_exit_code=code => code == 0,
+      ),
+    )
     if os == "Linux" {
       let main_package = "unmbt-http-server-mbt-" + version + ".tgz"
       for path in ["node/" + main_package, "moonbit-source.tar.gz"] {
         require_artifact(manifest, path)
       }
-      @fs.write_file(
+      @fs.write_binary(
         "target/release/" + main_package,
-        @fs.read_file(root + "/node/" + main_package),
+        @fs.read_binary(root + "/node/" + main_package),
       )
-      @fs.write_file(
+      @fs.write_binary(
         "target/release/moonbit-source.tar.gz",
-        @fs.read_file(root + "/moonbit-source.tar.gz"),
+        @fs.read_binary(root + "/moonbit-source.tar.gz"),
       )
     }
     // Bundle per platform so repeated SDK/report basenames do not collide.
-    @shell.Cmd("tar", [
-      "-czf",
-      "target/release/candidate-" + platform + ".tar.gz",
-      "-C",
-      root,
-      ".",
-    ]).run()
+    ignore(
+      @process.run(
+        "tar",
+        ["-czf", "target/release/candidate-" + platform + ".tar.gz", "-C", root, "."],
+        accepted_exit_code=code => code == 0,
+      ),
+    )
   }
   println(
     "Release scope verified; outstanding roadmap tasks remain tracked separately.",

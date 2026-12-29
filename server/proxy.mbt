@@ -24,50 +24,59 @@ pub fn TargetUrl::port(self : TargetUrl) -> Int32 {
 }
 
 ///|
-/// Parse an upstream target URL (e.g. "http://127.0.0.1:8080" or "http://localhost:8082/api").
+/// Parse an upstream target URL (e.g. "http://127.0.0.1:8080",
+/// "http://localhost:8082/api", or "http://[::1]:8080/api").
 pub fn parse_target_url(url : String) -> TargetUrl? {
-  let url = if url.has_prefix("wss://") {
-    "https://" + url[6:].to_owned()
-  } else if url.has_prefix("ws://") {
-    "http://" + url[5:].to_owned()
+  let parsed = @url.parse(url) catch { _ => return None }
+  let scheme = match parsed.scheme {
+    Some("http") | Some("ws") => "http"
+    Some("https") | Some("wss") => "https"
+    _ => return None
+  }
+  let raw_host = match parsed.host {
+    Some(h) if !h.is_empty() => h
+    _ => return None
+  }
+  // Strip RFC 3986 brackets from IPv6 literals so Tcp::connect_to_host and
+  // TLS SNI/IP validation receive a plain address; format_host_header re-adds them.
+  let host = if raw_host.has_prefix("[") && raw_host.has_suffix("]") {
+    let inner = raw_host[1:raw_host.length() - 1].to_owned()
+    if inner.is_empty() {
+      return None
+    }
+    inner
   } else {
-    url
+    raw_host
   }
-  let scheme = if url.has_prefix("https://") {
-    "https"
-  } else if url.has_prefix("http://") {
-    "http"
-  } else {
-    return None
-  }
-  let after_scheme = url[scheme.length() + 3:].to_owned()
-  let (host_port, base_path) = match after_scheme.find("/") {
-    Some(idx) => (after_scheme[:idx].to_owned(), after_scheme[idx:].to_owned())
-    None => (after_scheme, "")
-  }
-  if host_port == "" {
-    return None
-  }
-  let (host, port) = match host_port.find(":") {
-    Some(idx) => {
-      let h = host_port[:idx].to_owned()
-      let p_str = host_port[idx + 1:].to_owned()
-      let mut p = 0
-      for c in p_str {
-        if c < '0' || c > '9' {
-          return None
-        }
-        p = p * 10 + c.to_int() - '0'.to_int()
-      }
-      if p <= 0 || p > 65535 {
+  let port = match parsed.port {
+    Some(p) => {
+      let port = p.to_int()
+      if port <= 0 || port > 65535 {
         return None
       }
-      (h, p)
+      port
     }
-    None => (host_port, if scheme == "https" { 443 } else { 80 })
+    None => if scheme == "https" { 443 } else { 80 }
   }
-  let norm_base = if base_path == "/" { "" } else { base_path }
+  let norm_base = if parsed.path == "/" { "" } else { parsed.path }
   Some({ scheme, host, port, base_path: norm_base, })
+}
+
+///|
+/// Format the HTTP Host header value for an upstream target URL, bracketing
+/// IPv6 literals per RFC 9110 §7.2 / RFC 3986 §3.2.2.
+fn format_host_header(parsed : TargetUrl) -> String {
+  let host = if parsed.host.contains(":") {
+    "[\{parsed.host}]"
+  } else {
+    parsed.host
+  }
+  if (parsed.port == 80 && parsed.scheme == "http") ||
+    (parsed.port == 443 && parsed.scheme == "https") {
+    host
+  } else {
+    "\{host}:\{parsed.port}"
+  }
 }
 
 ///|
@@ -114,7 +123,7 @@ pub async fn load_proxy_rules(proxy_config : String?) -> Array[@core.ProxyRule] 
     Some(cfg) => {
       let is_file = @fs.exists(cfg) catch { _ => false }
       let content = if is_file {
-        @fs.read_file(cfg).text() catch {
+        @fs.read_text(cfg) catch {
           _ => cfg
         }
       } else {
@@ -177,14 +186,9 @@ async fn proxy_http_request(
     Head => "HEAD"
     Other(s) => s
   }
-  let host_hdr = if (parsed.port == 80 && parsed.scheme == "http") ||
-    (parsed.port == 443 && parsed.scheme == "https") {
-    parsed.host
-  } else {
-    "\{parsed.host}:\{parsed.port}"
-  }
+  let host_hdr = format_host_header(parsed)
 
-  let req_buf = StringBuilder(size_hint=256)
+  let req_buf = StringBuilder(capacity=256)
   req_buf.write_string("\{meth_str} \{upstream_path} HTTP/1.1\r\n")
   req_buf.write_string("Host: \{host_hdr}\r\n")
   req_buf.write_string("Connection: close\r\n")
@@ -204,7 +208,9 @@ async fn proxy_http_request(
   }
   req_buf.write_string("\r\n")
 
-  let write_ok = upstream_conn.send(req_buf.to_string()) catch { _ => false }
+  let write_ok = upstream_conn.send(@utf8.encode(req_buf.to_string())) catch {
+    _ => false
+  }
   if !write_ok {
     let _ = send_fallback_status(transport, 502, "Bad Gateway")
     return false
@@ -215,7 +221,7 @@ async fn proxy_http_request(
   let buf = FixedArray::make(buffer_size, b'\x00')
   if body.has_body() &&
     @framing.has_token(headers.get("expect").unwrap_or(""), "100-continue") {
-    transport.writer.write("HTTP/1.1 100 Continue\r\n\r\n")
+    transport.writer.write(b"HTTP/1.1 100 Continue\r\n\r\n")
   }
   let chunked = headers.contains("transfer-encoding")
   for ;; {
@@ -224,21 +230,23 @@ async fn proxy_http_request(
       break
     }
     if chunked {
-      upstream_conn.writer.write(n.to_string(radix=16) + "\r\n")
+      upstream_conn.writer.write(@utf8.encode(n.to_string(radix=16) + "\r\n"))
     }
     upstream_conn.writer.write(buf.unsafe_reinterpret_as_bytes()[:n])
     if chunked {
-      upstream_conn.writer.write("\r\n")
+      upstream_conn.writer.write(b"\r\n")
     }
   }
   if chunked {
-    upstream_conn.writer.write("0\r\n\r\n")
+    upstream_conn.writer.write(b"0\r\n\r\n")
   }
 
   // Stream upstream response back to client transport
   let mut read_any = false
   for ;; {
-    let n = upstream_conn.reader.read(buf, offset=0, max_len=buffer_size) catch {
+    let n = upstream_conn.reader.read_into(
+      buf.mut_view(start=0, end=buffer_size),
+    ) catch {
       _ => break
     }
     if n <= 0 {

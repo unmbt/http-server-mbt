@@ -1,9 +1,9 @@
-// Generated using `moon info`, DON'T EDIT IT
+// Generated file, DON'T EDIT IT
 package "unmbt/http-server-mbt"
 
 import {
-  "moonbitlang/async/io",
-  "moonbitlang/async/socket",
+  "moonbitlang/core/async/io",
+  "moonbitlang/core/async/socket",
   "unmbt/http-server-mbt/core",
 }
 
@@ -48,18 +48,18 @@ pub struct Response {
 }
 pub fn Response::body_length(Self) -> Int64
 pub async fn Response::check(Self) -> Unit
-pub async fn Response::close(Self) -> Unit
+pub async fn Response::close(Self) -> Unit nocancel
 pub fn Response::content_length(Self) -> Int64?
 pub async fn Response::read(Self, max_len? : Int32) -> Bytes
 pub async fn Response::send_to(Self, @socket.Tcp) -> Unit
 pub async fn Response::to_bytes(Self, max_bytes~ : Int32) -> Bytes
-pub async fn Response::write_to(Self, &@io.Writer, chunked? : Bool) -> Unit
+pub async fn Response::write_to(Self, &@io.BinaryWriter, chunked? : Bool) -> Unit
 
 pub struct StaticEngine {
   config : @core.Config
   // private fields
 }
-pub async fn StaticEngine::close(Self) -> Unit
+pub async fn StaticEngine::close(Self) -> Unit nocancel
 pub async fn StaticEngine::handle(Self, @core.Request) -> HandleResult
 pub async fn StaticEngine::open(@core.Config) -> Self
 

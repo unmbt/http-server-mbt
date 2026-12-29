@@ -3,7 +3,7 @@ priv suberror Closed
 
 ///|
 priv struct ServerScope {
-  wake : @async.CondVar
+  wake : @async.Cond
   stopping : Ref[Bool]
   done : Ref[Bool]
 }
@@ -14,7 +14,7 @@ priv struct Context {
   responses : Map[Int32, (Int32, @engine.Response)]
   servers : Map[Int32, ServerScope]
   tasks : Map[Int32, (Operation, @async.Task[Unit])]
-  changed : @async.CondVar
+  changed : @async.Cond
   mut response_serial : Int32
 }
 
@@ -76,7 +76,7 @@ async fn Context::execute(
       2 => {
         let config = decode_config(op, thin, true)
         let scope = {
-          wake: @async.CondVar::Cond(),
+          wake: @async.Cond(),
           stopping: { val: false, },
           done: { val: false, },
         }
@@ -208,16 +208,16 @@ pub fn run(
 ) -> Unit {
   @async.run_async_main(async fn() {
     try {
-      let (reader, writer) = @pipe.pipe()
+      let read_fd = attach()
+      guard fd_valid(read_fd) else { return }
+      let reader = @raw_fd.RawFdStream(read_fd)
       defer reader.close()
-      defer writer.close()
-      attach(writer.fd())
       let context : Context = {
         engines: Map([]),
         responses: Map([]),
         servers: Map([]),
         tasks: Map([]),
-        changed: @async.CondVar::Cond(),
+        changed: @async.Cond(),
         response_serial: 1,
       }
       @async.with_task_group(async fn(group) {

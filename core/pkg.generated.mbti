@@ -1,4 +1,4 @@
-// Generated using `moon info`, DON'T EDIT IT
+// Generated file, DON'T EDIT IT
 package "unmbt/http-server-mbt/core"
 
 import {
@@ -14,7 +14,11 @@ pub fn base64_decode_string(StringView) -> String?
 
 pub fn check_host_allowed(String?, Array[String]) -> Bool
 
+pub fn civil_from_days(Int64) -> (Int32, Int32, Int32)
+
 pub fn crypto_equals(String, String) -> Bool
+
+pub fn days_from_civil(Int32, Int32, Int32) -> Int64
 
 pub fn decode_percent(StringView) -> String raise PathError
 
@@ -77,6 +81,8 @@ pub fn resolve_path(String, String, String) -> Result[String, PathError]
 pub fn should_return_304(String?, String?, Int64, EntityTag, Bool) -> Bool
 
 pub fn sniff_html_charset(Bytes) -> String?
+
+pub fn utc_parts_from_epoch(Int64) -> (Int32, Int32, Int32, Int32, Int32, Int32, Int32)
 
 pub fn validate_config(Config) -> Unit raise ConfigError
 

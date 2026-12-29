@@ -1,0 +1,46 @@
+// Generated file, DON'T EDIT IT
+package "unmbt/http-server-mbt/internal/http_loop"
+
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/io",
+  "moonbitlang/core/async/socket",
+  "moonbitlang/core/async/types",
+  "moonbitlang/core/ref",
+  "unmbt/http-server-mbt",
+  "unmbt/http-server-mbt/core",
+  "unmbt/http-server-mbt/internal/framing",
+}
+
+// Values
+pub async fn send_fallback_status(&@io.BinaryWriter, Int32, String) -> Bool
+
+pub async fn send_response(&@io.BinaryWriter, @socket.Tcp?, @http-server-mbt.Response, Bool) -> Bool
+
+pub fn status_reason(Int32) -> String
+
+// Errors
+
+// Types and methods
+pub struct LoopState {
+  listener : @socket.TcpServer
+  engine : @http-server-mbt.StaticEngine
+  config : @core.Config
+  stopped : @ref.Ref[Bool]
+  mut drained : Bool
+  mut task : @async.Task[Unit]?
+  mut accept_task : @async.Task[Unit]?
+  active_requests : @ref.Ref[Int32]
+  connections : @ref.Ref[Map[@types.Fd, @socket.Tcp]]
+  connection_active : @ref.Ref[Map[@types.Fd, Bool]]
+  client_tasks : @ref.Ref[Map[@types.Fd, @async.Task[Unit]]]
+}
+pub fn LoopState::new(@socket.TcpServer, @http-server-mbt.StaticEngine, @core.Config) -> Self
+pub async fn LoopState::run(Self, async (@socket.Tcp) -> Unit, async () -> Unit, on_server_task? : (@async.Task[Unit]) -> Unit, on_accept_task? : (@async.Task[Unit]) -> Unit) -> Unit
+pub async fn LoopState::serve_requests(Self, &@io.BinaryReader, @types.Fd, async (@framing.Connection, @framing.Head) -> Bool) -> Unit
+pub fn LoopState::stop(Self) -> Unit
+pub async fn LoopState::stop_and_drain(Self, timeout_ms? : Int32) -> Unit
+
+// Type aliases
+
+// Traits

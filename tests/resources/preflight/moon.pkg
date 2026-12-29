@@ -1,9 +1,11 @@
 import {
-  "moonbitlang/async",
-  "moonbitlang/async/fs",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
   "unmbt/http-server-mbt/core",
   "unmbt/http-server-mbt/server",
 } for "test"
+
+pkgtype(kind: "library")
 
 options(
   link: { "native": { "cc-flags": "${build.HS_C_FLAGS}" } },

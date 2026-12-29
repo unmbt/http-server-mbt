@@ -25,14 +25,14 @@ pub fn parse_range_spec(header_val : String, total : Int64) -> RangeResult {
     trimmed
   }
   // If unit is another unit (e.g. items=...), ignore Range (RFC 7233 §3.1)
-  if find_char_view(raw, '=') is Some(_) {
+  if raw.find("=") is Some(_) {
     return NotApplicable
   }
   if total <= 0L {
     return NotSatisfiable
   }
 
-  let dash_idx = match find_char_view(raw, '-') {
+  let dash_idx = match raw.find("-") {
     Some(pos) => pos
     None => return NotApplicable
   }
@@ -84,15 +84,14 @@ fn parse_i64_strict(s : StringView) -> Int64? {
   if s.length() == 0 {
     return None
   }
-  let mut n = 0L
   for c in s {
-    let cp = c.to_int()
-    if cp < '0'.to_int() || cp > '9'.to_int() {
+    if c < '0' || c > '9' {
       return None
     }
-    n = n * 10L + (cp - '0'.to_int()).to_int64()
   }
-  Some(n)
+  Some(@string.parse_int64(s, radix=10)) catch {
+    _ => None
+  }
 }
 
 ///|

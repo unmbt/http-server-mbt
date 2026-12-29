@@ -1,8 +1,8 @@
 ----
 import {
-  "moonbitlang/async@0.22.7",
-  "moonbitlang/async@0.22.7/fs",
-  "moonbitlang/async@0.22.7/shell",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
   "moonbitlang/core/env",
 }
 ----
@@ -27,7 +27,7 @@ async fn require_files(root : String, names : Array[String]) -> Unit {
     if !@fs.exists(path) || @fs.kind(path) != @fs.Regular {
       fail("Missing license/source: " + path)
     }
-    if @fs.read_file(path).text().trim() == "" {
+    if @fs.read_text(path).trim() == "" {
       fail("Empty license/source: " + path)
     }
   }
@@ -36,7 +36,7 @@ async fn require_files(root : String, names : Array[String]) -> Unit {
 ///|
 async fn check_bundle(root : String) -> Unit {
   require_files(root, required)
-  let provenance = @fs.read_file(root + "/BUILD-PROVENANCE.txt").text()
+  let provenance = @fs.read_text(root + "/BUILD-PROVENANCE.txt")
   if provenance.contains("OS: Linux\n") {
     require_files(root, ["musl-copyright.txt"])
   }
@@ -51,8 +51,8 @@ async fn check_bundle(root : String) -> Unit {
       ("scripts/maintenance/embed_ca.mbtx", "mozilla-source/embed_ca.mbtx"),
     ] {
     assert_eq(
-      @fs.read_file(root + "/" + name).binary(),
-      @fs.read_file(source).binary(),
+      @fs.read_binary(root + "/" + name),
+      @fs.read_binary(source),
     )
   }
 }
@@ -64,8 +64,14 @@ async fn main {
     check_bundle(args[2])
   } else if args.length() == 4 && args[1] == "--archive" {
     let temp = @fs.tmpdir(prefix="hs-license-archive-")
-    defer (@fs.rmdir(temp, recursive=true) catch { _ => () })
-    @shell.Cmd("tar", ["-xzf", args[2], "-C", temp]).run()
+    defer (@fs.remove(temp, recursive=true) catch { _ => () })
+    ignore(
+      @process.run(
+        "tar",
+        ["-xzf", args[2], "-C", temp],
+        accepted_exit_code=code => code == 0,
+      ),
+    )
     check_bundle(temp + "/" + args[3])
   } else if args.length() == 3 && args[1] == "--source" {
     require_files(args[2], [
@@ -85,14 +91,14 @@ async fn main {
 ///|
 async test "N-18 missing core NOTICE, missing MPL source and empty notices fail" {
   let root = @fs.tmpdir(prefix="hs-license-regression-")
-  defer (@fs.rmdir(root, recursive=true) catch { _ => () })
+  defer (@fs.remove(root, recursive=true) catch { _ => () })
   for name in required {
     let parts = name.split("/").to_array()
     let parent = root + "/" + parts[:parts.length() - 1].join("/")
     if !@fs.exists(parent) {
       @fs.mkdir(parent, recursive=true)
     }
-    @fs.write_file(root + "/" + name, "fixture")
+    @fs.write_text(root + "/" + name, "fixture")
   }
   require_files(root, required)
   for
@@ -108,7 +114,7 @@ async test "N-18 missing core NOTICE, missing MPL source and empty notices fail"
         _ => true
       },
     )
-    @fs.write_file(root + "/" + name, " \n")
+    @fs.write_text(root + "/" + name, " \n")
     assert_true(
       try {
         require_files(root, required)
@@ -117,7 +123,7 @@ async test "N-18 missing core NOTICE, missing MPL source and empty notices fail"
         _ => true
       },
     )
-    @fs.write_file(root + "/" + name, "restored")
+    @fs.write_text(root + "/" + name, "restored")
   }
   require_files(root, required)
 }

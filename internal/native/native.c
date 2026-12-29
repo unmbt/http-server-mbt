@@ -58,16 +58,11 @@ typedef struct hs_pool {
   int stopping, count, capacity, worker_limit, active, connection_limit;
   uint64_t notifications;
   hs_fd notify;
+  hs_fd notify_read;
   hs_budget *budget;
   struct hs_pool *budget_next;
   int64_t body_limit, directory_limit, body_owned, directory_owned;
   int backend;
-#ifdef _WIN32
-  OVERLAPPED notification;
-  HANDLE notification_event;
-  unsigned char notification_byte;
-#else
-#endif
 } hs_pool;
 struct hs_budget {
   hs_mutex mutex;
@@ -88,16 +83,22 @@ __declspec(thread) static hs_budget *hs_owner_budget;
 #else
 static _Thread_local hs_budget *hs_owner_budget;
 #endif
+typedef struct hs_dir_entry {
+  char *name;
+  int kind;
+  int64_t size;
+  int64_t mtime;
+} hs_dir_entry;
 struct hs_job {
   hs_job *next;
   hs_pool *pool;
   hs_file *file, *result;
   char *path;
   unsigned char *data;
-  char **names;
-  int names_count, names_capacity, operation, done, cancelled, code, length;
+  hs_dir_entry *entries;
+  int entries_count, entries_capacity, operation, done, cancelled, code, length;
   int64_t offset, value;
-  uintptr_t socket;
+  hs_fd socket;
   int directory_charge;
   uint64_t id, generation;
 #ifdef HS_IO_TESTING
@@ -432,22 +433,22 @@ done:;
 }
 #endif
 
-static int hs_open(hs_job *j) {
+static int hs_open_at(hs_file *root, const char *path, hs_file **out) {
   hs_file *f = calloc(1, sizeof(*f));
   if (!f) return -7;
 #ifdef _WIN32
-  wchar_t *name = hs_wide(j->path), *base = NULL, *joined = NULL;
+  wchar_t *name = hs_wide(path), *base = NULL, *joined = NULL;
   if (!name) { free(f); return -5; }
   /* Extended Windows paths do not normalize forward or repeated separators. */
   size_t dst = 0;
   for (size_t src = 0; name[src]; src++) {
     wchar_t c = name[src] == L'/' ? L'\\' : name[src];
-    if (j->file && c == L'\\' && dst && name[dst-1] == L'\\') continue;
+    if (root && c == L'\\' && dst && name[dst-1] == L'\\') continue;
     name[dst++] = c;
   }
   name[dst] = 0;
-  if (j->file) {
-    base = hs_final_path(j->file->fd);
+  if (root) {
+    base = hs_final_path(root->fd);
     if (base) {
       size_t n = wcslen(base) + wcslen(name) + 2;
       joined = calloc(n, sizeof(wchar_t));
@@ -472,33 +473,41 @@ static int hs_open(hs_job *j) {
   }
 #else
   f->fd = -1;
-  if (j->file) {
+  if (root) {
 #ifdef __linux__
     struct open_how how = {0};
     how.flags = O_RDONLY | O_CLOEXEC | O_NONBLOCK;
     how.resolve = RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS;
-    f->fd = (int)syscall(SYS_openat2, j->file->fd, j->path[0] ? j->path : ".", &how, sizeof(how));
+    f->fd = (int)syscall(SYS_openat2, root->fd, path[0] ? path : ".", &how, sizeof(how));
     /* Absolute in-root symlinks are supported by opening then validating the
        final handle. No data or metadata is exposed before that validation. */
     if (f->fd < 0 && (errno == ENOSYS || errno == EINVAL || errno == EXDEV))
 #endif
-      f->fd = hs_open_components(j->file, j->path);
-  } else f->fd = open(j->path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_DIRECTORY);
+      f->fd = hs_open_components(root, path);
+  } else f->fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_DIRECTORY);
   if (f->fd < 0) {
     int e = errno; free(f);
     return e == ENOENT || e == ENOTDIR ? -6 : e == EACCES || e == EPERM || e == ELOOP || e == EXDEV ? -5 : -4;
   }
 #endif
-  if (j->file && !hs_beneath(j->file, f)) { hs_file_free(f); return -5; }
+  if (root && !hs_beneath(root, f)) { hs_file_free(f); return -5; }
   int code = hs_stat(f, 1);
-  if (code || !f->kind || (!j->file && f->kind != 2)) { hs_file_free(f); return code ? code : -5; }
-  j->result = f; return 0;
+  if (code || !f->kind || (!root && f->kind != 2)) { hs_file_free(f); return code ? code : -5; }
+  *out = f; return 0;
+}
+
+static int hs_open(hs_job *j) {
+  return hs_open_at(j->file, j->path, &j->result);
 }
 
 static int hs_read(hs_job *j) {
   int code = hs_stat(j->file, 0);
   if (code) return code;
   if (j->offset < 0 || j->length < 0 || j->offset > j->file->size || j->length > j->file->size - j->offset) return -3;
+  if (j->length == 0) {
+    j->value = 0;
+    return 0;
+  }
   j->data = malloc((size_t)j->length + 1);
   if (!j->data) return -7;
   int n = 0;
@@ -553,26 +562,179 @@ static int hs_read(hs_job *j) {
   return hs_stat(j->file, 0);
 }
 
-static int hs_add_name(hs_job *j, const char *name, int64_t *used) {
+static int hs_add_entry(hs_job *j, const char *name, int kind, int64_t size, int64_t mtime, int64_t *used) {
   if (!strcmp(name,".") || !strcmp(name,"..")) return 0;
   size_t n = strlen(name) + 1;
   *used += (int64_t)n + 64;
-  if (*used > j->offset || j->names_count == INT_MAX) return -7;
+  if (*used > j->offset || j->entries_count == INT_MAX) return -7;
   /* Covers native names, UTF-16 decoding, entry/map/sort storage and row text. */
   /* UTF-16 names, sort/maps, escaped UTF-16 + UTF-8 HTML row coexist. */
   int64_t charge=(int64_t)n*32+2048;
   if(charge>INT_MAX-j->directory_charge || !hs_io_reserve(j->pool,1,(int)charge)) return -7;
   j->directory_charge+=(int)charge;
-  if (j->names_count == j->names_capacity) {
-    int capacity = j->names_capacity ? j->names_capacity * 2 : 64;
-    if (capacity < j->names_capacity) return -7;
-    char **names = realloc(j->names, (size_t)capacity*sizeof(char*));
-    if (!names) return -7;
-    j->names = names; j->names_capacity = capacity;
+  if (j->entries_count == j->entries_capacity) {
+    int capacity = j->entries_capacity ? j->entries_capacity * 2 : 64;
+    if (capacity < j->entries_capacity) return -7;
+    hs_dir_entry *entries = realloc(j->entries, (size_t)capacity*sizeof(hs_dir_entry));
+    if (!entries) return -7;
+    j->entries = entries; j->entries_capacity = capacity;
   }
   char *copy = malloc(n);
   if (!copy) return -7;
-  memcpy(copy,name,n); j->names[j->names_count++] = copy; return 0;
+  memcpy(copy,name,n);
+  hs_dir_entry *slot = &j->entries[j->entries_count++];
+  slot->name = copy;
+  slot->kind = kind;
+  slot->size = size;
+  slot->mtime = mtime;
+  return 0;
+}
+static int hs_add_name(hs_job *j, const char *name, int64_t *used) {
+  return hs_add_entry(j, name, 0, 0, 0, used);
+}
+static char *hs_join_rel(const char *base, const char *name) {
+  size_t blen = strlen(base), nlen = strlen(name);
+  while (blen > 0 && (base[blen - 1] == '/' || base[blen - 1] == '\\')) blen--;
+  size_t total = (blen ? blen + 1 : 0) + nlen + 1;
+  char *out = malloc(total);
+  if (!out) return NULL;
+  if (blen) {
+    memcpy(out, base, blen);
+    out[blen] = '/';
+    memcpy(out + blen + 1, name, nlen + 1);
+  } else {
+    memcpy(out, name, nlen + 1);
+  }
+  return out;
+}
+static int hs_list_entries(hs_job *j) {
+  hs_file *root = j->file;
+  if (!root || root->kind != 2) return -6;
+  hs_file *dir = NULL;
+  int open_code = hs_open_at(root, j->path, &dir);
+  if (open_code) return open_code;
+  if (dir->kind != 2) { hs_file_free(dir); return -6; }
+  if (!hs_io_reserve(j->pool, 1, 65536)) { hs_file_free(dir); return -7; }
+  j->directory_charge += 65536;
+  int show_dotfiles = j->length != 0;
+  int64_t used = 0;
+#ifdef _WIN32
+  unsigned char *buffer = malloc(65536);
+  if (!buffer) { hs_file_free(dir); return -7; }
+  int first = 1, result = 0;
+  for (;;) {
+    LOCK(&j->pool->mutex); int cancelled = j->cancelled; UNLOCK(&j->pool->mutex);
+    if (cancelled) { result = -9; break; }
+    FILE_INFO_BY_HANDLE_CLASS cls = first ? FileIdBothDirectoryRestartInfo : FileIdBothDirectoryInfo;
+    first = 0;
+    if (!GetFileInformationByHandleEx(dir->fd, cls, buffer, 65536)) {
+      result = GetLastError() == ERROR_NO_MORE_FILES ? 0 : -4;
+      break;
+    }
+    FILE_ID_BOTH_DIR_INFO *entry = (FILE_ID_BOTH_DIR_INFO *)buffer;
+    for (;;) {
+      int wlen = (int)(entry->FileNameLength / sizeof(WCHAR));
+      if (wlen > 0) {
+        int bytes = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, entry->FileName, wlen, NULL, 0, NULL, NULL);
+        char *name = bytes > 0 ? malloc((size_t)bytes + 1) : NULL;
+        if (!name) { result = bytes > 0 ? -7 : -4; break; }
+        WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, entry->FileName, wlen, name, bytes, NULL, NULL);
+        name[bytes] = 0;
+        if (strcmp(name, ".") != 0 && strcmp(name, "..") != 0 &&
+            (show_dotfiles || name[0] != '.')) {
+          int kind = 0;
+          int64_t size = 0, mtime = 0;
+          int skip = 0;
+          if (entry->FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
+            char *child_rel = hs_join_rel(j->path, name);
+            if (!child_rel) { free(name); result = -7; break; }
+            hs_file *child = NULL;
+            int c = hs_open_at(root, child_rel, &child);
+            free(child_rel);
+            if (c == -6) {
+              skip = 1;
+            } else if (c != 0) {
+              free(name); result = c; break;
+            } else {
+              kind = child->kind;
+              size = (kind == 2) ? 0 : child->size;
+              mtime = child->seconds;
+              hs_file_free(child);
+            }
+          } else {
+            kind = (entry->FileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? 2 : 1;
+            size = (kind == 2) ? 0 : (int64_t)entry->EndOfFile.QuadPart;
+            uint64_t ticks = (uint64_t)entry->LastWriteTime.QuadPart;
+            mtime = (int64_t)(ticks / 10000000ULL) - 11644473600LL;
+          }
+          if (!skip) {
+            result = hs_add_entry(j, name, kind, size, mtime, &used);
+          }
+        }
+        free(name);
+        if (result) break;
+      }
+      if (!entry->NextEntryOffset) break;
+      entry = (FILE_ID_BOTH_DIR_INFO *)((unsigned char *)entry + entry->NextEntryOffset);
+    }
+    if (result) break;
+  }
+  free(buffer);
+  hs_file_free(dir);
+  return result;
+#else
+  int fd = openat(dir->fd, ".", O_RDONLY | O_CLOEXEC | O_DIRECTORY);
+  if (fd < 0) { hs_file_free(dir); return -4; }
+  DIR *d = fdopendir(fd);
+  if (!d) { close(fd); hs_file_free(dir); return -4; }
+  int result = 0;
+  struct dirent *e;
+  errno = 0;
+  while ((e = readdir(d))) {
+    LOCK(&j->pool->mutex); int cancelled = j->cancelled; UNLOCK(&j->pool->mutex);
+    if (cancelled) { result = -9; break; }
+    const char *name = e->d_name;
+    if (!strcmp(name, ".") || !strcmp(name, "..")) { errno = 0; continue; }
+    if (!show_dotfiles && name[0] == '.') { errno = 0; continue; }
+    struct stat st;
+    if (fstatat(dir->fd, name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+      int err = errno;
+      if (err == ENOENT || err == ENOTDIR) { errno = 0; continue; }
+      result = (err == EACCES || err == EPERM) ? -5 : -4;
+      break;
+    }
+    int kind = 0;
+    int64_t size = 0, mtime = 0;
+    if (S_ISLNK(st.st_mode)) {
+      char *child_rel = hs_join_rel(j->path, name);
+      if (!child_rel) { result = -7; break; }
+      hs_file *child = NULL;
+      int c = hs_open_at(root, child_rel, &child);
+      free(child_rel);
+      if (c == -6) { errno = 0; continue; }
+      if (c != 0) { result = c; break; }
+      kind = child->kind;
+      size = (kind == 2) ? 0 : child->size;
+      mtime = child->seconds;
+      hs_file_free(child);
+    } else {
+      kind = S_ISDIR(st.st_mode) ? 2 : S_ISREG(st.st_mode) ? 1 : 0;
+      if (!kind) { result = -5; break; }
+      size = (kind == 2) ? 0 : (int64_t)st.st_size;
+#ifdef __APPLE__
+      mtime = st.st_mtimespec.tv_sec;
+#else
+      mtime = st.st_mtim.tv_sec;
+#endif
+    }
+    if ((result = hs_add_entry(j, name, kind, size, mtime, &used))) break;
+    errno = 0;
+  }
+  if (!result && errno) result = -4;
+  closedir(d);
+  hs_file_free(dir);
+  return result;
+#endif
 }
 static int hs_list(hs_job *j) {
   int64_t used = 0;
@@ -616,6 +778,10 @@ static int hs_list(hs_job *j) {
 #endif
 }
 
+#ifdef _WIN32
+static volatile LONG hs_win_transmit_active = 0;
+#endif
+
 static int hs_send(hs_job *j) {
   int code=hs_stat(j->file,0);
   if (code) return code;
@@ -623,8 +789,16 @@ static int hs_send(hs_job *j) {
   /* TransmitFile length zero means "whole file", not an empty region. */
   if (!j->length) { j->value=0;return 0; }
 #ifdef _WIN32
+  /* Windows client/workstation editions limit concurrent TransmitFile
+     operations to 2; fall back cleanly to bounded File::read when both
+     kernel slots are occupied so slow clients cannot starve peers. */
+  if (InterlockedIncrement(&hs_win_transmit_active) > 2) {
+    InterlockedDecrement(&hs_win_transmit_active);
+    return -8;
+  }
   OVERLAPPED ov={0}; ov.Offset=(DWORD)j->offset; ov.OffsetHigh=(DWORD)((uint64_t)j->offset>>32);
-  HANDLE event=CreateEventW(NULL,TRUE,FALSE,NULL); if (!event) return -4;
+  HANDLE event=CreateEventW(NULL,TRUE,FALSE,NULL);
+  if (!event) { InterlockedDecrement(&hs_win_transmit_active); return -4; }
   ov.hEvent=(HANDLE)((uintptr_t)event|1);
   BOOL ok=TransmitFile((SOCKET)j->socket,j->file->fd,(DWORD)j->length,0,&ov,NULL,0);
   DWORD sent=0;
@@ -638,6 +812,7 @@ static int hs_send(hs_job *j) {
     ok=GetOverlappedResult((HANDLE)j->socket,&ov,&sent,TRUE);
   } else if (ok) GetOverlappedResult((HANDLE)j->socket,&ov,&sent,TRUE);
   CloseHandle(event);
+  InterlockedDecrement(&hs_win_transmit_active);
   if (!ok) return -4;
   j->value=sent ? sent : j->length;
 #elif defined(__linux__)
@@ -664,11 +839,9 @@ static int hs_send(hs_job *j) {
 static void hs_write_notification(hs_pool *p) {
   unsigned char byte=1;
 #ifdef _WIN32
-  /* A zero-buffer named pipe write can remain pending until the owner reads.
-     Workers must never wait for it: the owner may already have seen done. */
-  ResetEvent(p->notification_event);
+  /* Non-overlapped anonymous pipe; at most one byte is in flight until ack. */
   DWORD wrote=0;
-  WriteFile(p->notify,&p->notification_byte,1,&wrote,&p->notification);
+  WriteFile(p->notify,&byte,1,&wrote,NULL);
 #else
   ssize_t n; do {n=write(p->notify,&byte,1);} while(n<0 && errno==EINTR);
 #endif
@@ -735,6 +908,7 @@ static void *hs_worker(void *arg) {
         case 2:code=hs_stat(j->file,0);break;
         case 3:code=hs_list(j);break;
         case 4:code=hs_send(j);break;
+        case 5:code=hs_list_entries(j);break;
       }
     }
     LOCK(&p->mutex);
@@ -748,26 +922,74 @@ static void *hs_worker(void *arg) {
   }
   return 0;
 }
-MOONBIT_FFI_EXPORT hs_pool *hs_io_pool_new(int count,int capacity,hs_fd notify,int body_limit,int directory_limit,int backend) {
+static int hs_create_notify_pipe(hs_fd *read_end, hs_fd *write_end) {
+#ifdef _WIN32
+  HANDLE rh = INVALID_HANDLE_VALUE, wh = INVALID_HANDLE_VALUE;
+  if (!CreatePipe(&rh, &wh, NULL, 0)) return 0;
+  *read_end = rh;
+  *write_end = wh;
+  return 1;
+#else
+  int fds[2];
+  if (pipe(fds) != 0) return 0;
+  if (fcntl(fds[0], F_SETFD, FD_CLOEXEC) != 0 ||
+      fcntl(fds[1], F_SETFD, FD_CLOEXEC) != 0) {
+    close(fds[0]);
+    close(fds[1]);
+    return 0;
+  }
+  int flags = fcntl(fds[0], F_GETFL, 0);
+  if (flags < 0 || fcntl(fds[0], F_SETFL, flags | O_NONBLOCK) != 0) {
+    close(fds[0]);
+    close(fds[1]);
+    return 0;
+  }
+  *read_end = fds[0];
+  *write_end = fds[1];
+  return 1;
+#endif
+}
+
+static void hs_close_fd(hs_fd *fd) {
+#ifdef _WIN32
+  if (*fd && *fd != INVALID_HANDLE_VALUE) {
+    CloseHandle(*fd);
+    *fd = INVALID_HANDLE_VALUE;
+  }
+#else
+  if (*fd >= 0) {
+    close(*fd);
+    *fd = -1;
+  }
+#endif
+}
+
+MOONBIT_FFI_EXPORT hs_pool *hs_io_pool_new(int count,int capacity,int body_limit,int directory_limit,int backend) {
   if(count<1 || count>64 || capacity<1)return NULL;
   if(!hs_io_backend_supported(backend))return NULL;
   hs_pool *p=calloc(1,sizeof(*p));if(!p)return NULL;
 #ifdef _WIN32
+  p->notify=INVALID_HANDLE_VALUE;
+  p->notify_read=INVALID_HANDLE_VALUE;
   InitializeSRWLock(&p->mutex);
-  p->notification_event=CreateEventW(NULL,TRUE,FALSE,NULL);
-  if(!p->notification_event){free(p);return NULL;}
-  p->notification.hEvent=(HANDLE)((uintptr_t)p->notification_event|1);
-  p->notification_byte=1;
 #else
+  p->notify=-1;
+  p->notify_read=-1;
   pthread_mutex_init(&p->mutex,NULL);
 #endif
+  if(!hs_create_notify_pipe(&p->notify_read,&p->notify)) {
+#ifndef _WIN32
+    pthread_mutex_destroy(&p->mutex);
+#endif
+    free(p);return NULL;
+  }
   hs_budget *b=hs_owner_budget;
   if(!b) {
     b=calloc(1,sizeof(*b));
     if(!b) {
-#ifdef _WIN32
-      CloseHandle(p->notification_event);
-#else
+      hs_close_fd(&p->notify);
+      hs_close_fd(&p->notify_read);
+#ifndef _WIN32
       pthread_mutex_destroy(&p->mutex);
 #endif
       free(p);return NULL;
@@ -779,7 +1001,7 @@ MOONBIT_FFI_EXPORT hs_pool *hs_io_pool_new(int count,int capacity,hs_fd notify,i
 #endif
     hs_owner_budget=b;
   }
-  p->budget=b;p->capacity=capacity;p->worker_limit=count;p->notify=notify;
+  p->budget=b;p->capacity=capacity;p->worker_limit=count;
   p->body_limit=body_limit;p->directory_limit=directory_limit;p->connection_limit=1024;p->backend=backend;
   LOCK(&b->mutex);
   p->budget_next=b->pools;b->pools=p;b->refs++;
@@ -799,6 +1021,15 @@ MOONBIT_FFI_EXPORT hs_pool *hs_io_pool_new(int count,int capacity,hs_fd notify,i
   UNLOCK(&b->mutex);
   if(!ok){hs_io_pool_free(p);return NULL;}
   return p;
+}
+MOONBIT_FFI_EXPORT hs_fd hs_io_pool_read_fd(hs_pool *p) {
+  hs_fd fd = p->notify_read;
+#ifdef _WIN32
+  p->notify_read = INVALID_HANDLE_VALUE;
+#else
+  p->notify_read = -1;
+#endif
+  return fd;
 }
 MOONBIT_FFI_EXPORT void hs_io_pool_free(hs_pool *p) {
   if(!p)return;
@@ -825,10 +1056,9 @@ MOONBIT_FFI_EXPORT void hs_io_pool_free(hs_pool *p) {
 #endif
     hs_owner_budget=NULL;free(b);
   }
-#ifdef _WIN32
-  if(p->notifications){DWORD wrote;CancelIoEx(p->notify,&p->notification);GetOverlappedResult(p->notify,&p->notification,&wrote,TRUE);}
-  CloseHandle(p->notification_event);
-#else
+  hs_close_fd(&p->notify);
+  hs_close_fd(&p->notify_read);
+#ifndef _WIN32
   pthread_mutex_destroy(&p->mutex);
 #endif
   free(p);
@@ -881,14 +1111,14 @@ MOONBIT_FFI_EXPORT void hs_io_body_release(int bytes) {
   hs_budget *b=hs_owner_budget;if(!b)return;
   LOCK(&b->mutex);if(bytes>=0 && b->body>=bytes)b->body-=bytes;UNLOCK(&b->mutex);
 }
-MOONBIT_FFI_EXPORT int hs_io_shutdown_write(uintptr_t socket) {
+MOONBIT_FFI_EXPORT int hs_io_shutdown_write(hs_fd socket) {
 #ifdef _WIN32
   return shutdown((SOCKET)socket,SD_SEND)==0;
 #else
   return shutdown((int)socket,SHUT_WR)==0;
 #endif
 }
-MOONBIT_FFI_EXPORT hs_job *hs_io_submit(hs_pool *p,int operation,hs_file *file,const char *path,int64_t offset,int length,uintptr_t sock) {
+MOONBIT_FFI_EXPORT hs_job *hs_io_submit(hs_pool *p,int operation,hs_file *file,const char *path,int64_t offset,int length,hs_fd sock) {
   hs_job *j=calloc(1,sizeof(*j)); if(!j)return NULL;
   size_t n=strlen(path)+1; j->path=malloc(n);
   if(!j->path){free(j);return NULL;} memcpy(j->path,path,n);
@@ -909,13 +1139,12 @@ MOONBIT_FFI_EXPORT hs_job *hs_io_submit(hs_pool *p,int operation,hs_file *file,c
 MOONBIT_FFI_EXPORT int hs_io_null(void *p){return p==NULL;}
 MOONBIT_FFI_EXPORT void hs_io_ack(hs_pool *p){
   LOCK(&p->mutex);
-#ifdef _WIN32
-  DWORD wrote;
-  GetOverlappedResult(p->notify,&p->notification,&wrote,TRUE);
-#endif
   int signal = p->notifications && --p->notifications;
   UNLOCK(&p->mutex);
   if (signal) hs_write_notification(p);
+}
+MOONBIT_FFI_EXPORT void hs_io_wake(hs_pool *p){
+  hs_write_notification(p);
 }
 MOONBIT_FFI_EXPORT int hs_io_done(hs_job *j){LOCK(&j->pool->mutex);int d=j->done;UNLOCK(&j->pool->mutex);return d;}
 MOONBIT_FFI_EXPORT void hs_io_cancel(hs_job *j){LOCK(&j->pool->mutex);j->cancelled=1;UNLOCK(&j->pool->mutex);}
@@ -923,15 +1152,25 @@ MOONBIT_FFI_EXPORT int hs_io_code(hs_job *j){return j->code;}
 MOONBIT_FFI_EXPORT int64_t hs_io_value(hs_job *j){return j->value;}
 MOONBIT_FFI_EXPORT hs_file *hs_io_take_file(hs_job *j){hs_file*f=j->result;j->result=NULL;return f;}
 MOONBIT_FFI_EXPORT moonbit_bytes_t hs_io_bytes(hs_job*j){int n=(int)j->value;moonbit_bytes_t b=moonbit_make_bytes(n,0);if(n)memcpy(b,j->data,(size_t)n);return b;}
-MOONBIT_FFI_EXPORT int hs_io_names_count(hs_job*j){return j->names_count;}
+MOONBIT_FFI_EXPORT int hs_io_names_count(hs_job*j){return j->entries_count;}
 MOONBIT_FFI_EXPORT int hs_io_take_directory_charge(hs_job*j){int n=j->directory_charge;j->directory_charge=0;return n;}
-MOONBIT_FFI_EXPORT moonbit_bytes_t hs_io_name(hs_job*j,int i){int n=(int)strlen(j->names[i]);moonbit_bytes_t b=moonbit_make_bytes(n,0);memcpy(b,j->names[i],(size_t)n);return b;}
-MOONBIT_FFI_EXPORT void hs_io_job_free(hs_job*j){if(!j)return;hs_io_release(j->pool,1,j->directory_charge);hs_file_free(j->result);for(int i=0;i<j->names_count;i++)free(j->names[i]);free(j->names);free(j->path);free(j->data);free(j);}
+MOONBIT_FFI_EXPORT moonbit_bytes_t hs_io_name(hs_job*j,int i){int n=(int)strlen(j->entries[i].name);moonbit_bytes_t b=moonbit_make_bytes(n,0);memcpy(b,j->entries[i].name,(size_t)n);return b;}
+MOONBIT_FFI_EXPORT int hs_io_entry_kind(hs_job*j,int i){return j->entries[i].kind;}
+MOONBIT_FFI_EXPORT int64_t hs_io_entry_size(hs_job*j,int i){return j->entries[i].size;}
+MOONBIT_FFI_EXPORT int64_t hs_io_entry_time(hs_job*j,int i){return j->entries[i].mtime;}
+MOONBIT_FFI_EXPORT void hs_io_job_free(hs_job*j){if(!j)return;hs_io_release(j->pool,1,j->directory_charge);hs_file_free(j->result);for(int i=0;i<j->entries_count;i++)free(j->entries[i].name);free(j->entries);free(j->path);free(j->data);free(j);}
 MOONBIT_FFI_EXPORT void hs_io_file_free(hs_file*f){hs_file_free(f);}
 MOONBIT_FFI_EXPORT int hs_io_file_kind(hs_file*f){return f->kind;}
 MOONBIT_FFI_EXPORT int64_t hs_io_file_size(hs_file*f){return f->size;}
 MOONBIT_FFI_EXPORT int64_t hs_io_file_time(hs_file*f){return f->seconds;}
 MOONBIT_FFI_EXPORT void *hs_io_no_file(void){return NULL;}
+MOONBIT_FFI_EXPORT hs_fd hs_io_no_socket(void){
+#ifdef _WIN32
+  return NULL;
+#else
+  return -1;
+#endif
+}
 MOONBIT_FFI_EXPORT uint32_t hs_io_process_handles(void) {
 #ifdef _WIN32
   DWORD count=0;if(!GetProcessHandleCount(GetCurrentProcess(),&count))return 0;return count;

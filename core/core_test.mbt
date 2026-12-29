@@ -593,7 +593,45 @@ test "http date and 304 decision" {
   assert_eq(parsed, Some(0L))
 
   let later = @core.parse_http_date("Sun, 06 Nov 1994 08:49:37 GMT")
-  assert_true(later is Some(_))
+  assert_eq(later, Some(784111777L))
+  assert_eq(@core.format_http_date(784111777L), "Sun, 06 Nov 1994 08:49:37 GMT")
+
+  // Pre-1970, leap years (2000, 2024), and 2026 calendar verification
+  assert_eq(@core.civil_from_days(0L), (1970, 1, 1))
+  assert_eq(@core.days_from_civil(1970, 1, 1), 0L)
+  assert_eq(@core.civil_from_days(-1L), (1969, 12, 31))
+  assert_eq(@core.days_from_civil(1969, 12, 31), -1L)
+  assert_eq(@core.format_http_date(-1L), "Wed, 31 Dec 1969 23:59:59 GMT")
+  assert_eq(@core.format_http_date(-86400L), "Wed, 31 Dec 1969 00:00:00 GMT")
+  // Leap year 2000 (divisible by 400)
+  let leap2000_days = @core.days_from_civil(2000, 2, 29)
+  assert_eq(@core.civil_from_days(leap2000_days), (2000, 2, 29))
+  assert_eq(
+    @core.format_http_date(leap2000_days * 86400L),
+    "Tue, 29 Feb 2000 00:00:00 GMT",
+  )
+  assert_eq(
+    @core.parse_http_date("Tue, 29 Feb 2000 00:00:00 GMT"),
+    Some(leap2000_days * 86400L),
+  )
+  // Leap year 2024
+  let leap2024_days = @core.days_from_civil(2024, 2, 29)
+  assert_eq(@core.civil_from_days(leap2024_days), (2024, 2, 29))
+  assert_eq(
+    @core.format_http_date(leap2024_days * 86400L + 45296L),
+    "Thu, 29 Feb 2024 12:34:56 GMT",
+  )
+  assert_eq(
+    @core.parse_http_date("Thu, 29 Feb 2024 12:34:56 GMT"),
+    Some(leap2024_days * 86400L + 45296L),
+  )
+  // 2026 date
+  let sep2026 = @core.parse_http_date("Fri, 11 Sep 2026 15:20:00 GMT")
+  assert_eq(sep2026, Some(1789140000L))
+  assert_eq(
+    @core.format_http_date(1789140000L),
+    "Fri, 11 Sep 2026 15:20:00 GMT",
+  )
 
   // Overflow date C003 rejected safely without crash
   assert_eq(@core.parse_http_date("275760-09-24"), None)

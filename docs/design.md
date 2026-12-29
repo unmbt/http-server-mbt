@@ -1,5 +1,19 @@
 # http-server-mbt 重构设计
 
+## 2026-12-29 增量修订（D-23：MoonBit 1.0.0-rc3 工具链升级、零外部依赖迁移与原生 I/O 并发优化）
+
+关联 R-N04/R-N05/R-N06/R-N10/R-SDD、D-05/D-06/D-08/D-11/D-17/D-20。本修订记录工具链升级与 Phase 3B 架构和原生 I/O 优化：
+
+- **工具链与依赖边界**：升级至 MoonBit `1.0.0-rc3+59b6157b9`，将异步运行时从第三方 `moonbitlang/async` 全面迁移至标准库内置 `moonbitlang/core/async`（含 `socket`/`io`/`fs`/`http`/`websocket`/`process`/`raw_fd`/`types`/`cond_var`），清零 `moonbitlang/async@0.22.7`、`unmbt/moon-manifest` 与 `unmbt/native-toolchain` 依赖；同时在 `cmd/common` 采用已发布的 `unmbt/cac@0.1.3`（MIT、零第三方依赖）替换 `moonbitlang/core/argparse` 承载 CLI 参数解析（仅限 `cmd/common`，不影响 `core`、`server`、Wasm 或 `c_abi`）。
+- **标准库替换**：`core`、`internal/static_plan` 与 `server` 改用 `moonbitlang/core/encoding/base64`、`moonbitlang/core/encoding/percent`、`moonbitlang/core/crypto/sha1` 与 `moonbitlang/core/net/url`，替换手写 Base64、百分号编码、WebSocket SHA-1 摘要和目标 URL 解析实现。
+- **共享 HTTP 主循环（`internal/http_loop`）**：新增不含 TLS、代理与 WebSocket 依赖的内部包 `internal/http_loop`，统一承载 `server/server.mbt` 与 `server/plain/plain.mbt` 的监听接入循环、状态原因表（含 `204`/`502`/`503`）、`send_response`、`send_fallback_status` 及加固版 `stop_and_drain`（幂等排空、回环 connect 唤醒阻塞 `accept`、`idle_timeout_ms == 0` 下的 1000 ms 心跳轮询与 `client_tasks` 确定性取消）。`server` 与 `server/plain` 公开 `.mbti` 契约保持不变，Thin 产物继续严格隔离 MbedTLS/PSA、代理与 WebSocket 符号。
+- **Native I/O 与并发优化（`internal/native`、`engine.mbt`、`engine_resources.mbt`）**：
+  - **Leader-Follower 管道唤醒**：以 `reading_pipe : Bool` 搭配 `notify : @async.Cond` 替换 `Runtime.gate : @async.Mutex`，消除多任务等待 worker 通知时的锁串行化；取消中断同步管道读时通过 `hs_io_wake` 补发唤醒字节，避免遗失完成信号。
+  - **读前句柄校验合并**：`hs_read`（op 1）在读取前后及零长度 EOF 时执行与 `hs_stat` 一致的已打开句柄变更/截断校验并返回 `-3`（`FileChanged`），移除 `Response::read` 中逐块独立的 `file.check()` C worker 往返，同时保留 `File::check()` 用于 `Response::check()` 与传输后复验。
+  - **单次批处理目录元数据**：新增 `hs_list_entries`（op 5 / `File::list_entries`），Windows 直接消费 `FileIdBothDirectoryInfo` 中的属性、大小与修改时间，POSIX 在 worker 中调用 `fstatat(..., AT_SYMLINK_NOFOLLOW)`；重解析点与符号链接仍走 `hs_open_at` + `hs_beneath` 根边界验证（越界失败为 `Forbidden`，悬空目标跳过），严格保持 `show_dotfiles` 与 `directory_metadata_bytes` 预算记账。
+  - **内核零拷贝块上限提升**：`Response::send_to` 在内核 `file.send` 路径将单块上限提升至 `Int32::max(self.block_size, 1048576)`（1 MiB，按剩余字节截断），有界回退读取保持 `self.block_size`；Windows 侧通过 2 槽位原子计数守卫并发 `TransmitFile`，超出工作站系统并发上限时平滑回退至有界 `File::read`，避免慢客户端饿死并发连接。
+- **Windows x86_64 本机验证证据**（不替代远程 Linux/macOS 三平台 CI）：`moon check --target native --deny-warn` 通过；`wasm-gc` 检查通过且核心单测 36/36 通过；Native 全量单测（`--no-parallelize --deny-warn`）284/284 通过；Full/Thin Release CLI 构建成功；`scripts/build/build_cabi.mbtx` 通过（`hs_thin.dll`/`hs_full.dll` 严格 19 个 `hs_*` 导出、`hs_thin_static.lib` 零 `mbedtls_`/`psa_` 符号、6/6 C 消费者测试通过）；`scripts/check/check_moonbit_consumer.mbtx`（外部 engine/Thin/Full 消费与许可校验）及 `scripts/check/check_automation.mbtx`（`build.mbtx` 与 30 个维护脚本）全部通过。
+
 ## 2026-10-24 增量设计（D-22：wasm-gc / io_uring 依赖与许可边界）
 
 关联 R-N04/R-N10/R-SDD、T-029/T-037。对 `8fb666c`、`1621f4d` 和 `fc36f85`

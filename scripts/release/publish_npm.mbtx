@@ -1,8 +1,8 @@
 ----
 import {
-  "moonbitlang/async@0.22.7",
-  "moonbitlang/async@0.22.7/fs",
-  "moonbitlang/async@0.22.7/shell",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
   "moonbitlang/core/env",
   "moonbitlang/core/json",
 }
@@ -120,22 +120,25 @@ fn validate_package(
 
 ///|
 async fn main {
-  let version_result = @shell.Cmd("moon", [
-    "run", "scripts/maintenance/gen_version.mbtx", "--print", "moon.mod",
-  ]).output()
-  version_result.check()
-  let version = version_result.stdout().trim().to_owned()
+  let version_result = @process.run(
+    "moon",
+    ["run", "scripts/maintenance/gen_version.mbtx", "--print", "moon.mod"],
+    stdout=Collect,
+    stderr=Collect,
+    accepted_exit_code=code => code == 0,
+  )
+  let version = version_result.stdout_text().trim().to_owned()
   assert_eq(@env.get_env_var("GITHUB_REF").unwrap(), "refs/tags/v" + version)
   let root = @env.current_dir().unwrap()
   let config = @fs.tmpdir(prefix="hs-npm-auth-")
-  defer (@fs.rmdir(config, recursive=true) catch { _ => () })
+  defer (@fs.remove(config, recursive=true) catch { _ => () })
   // No setup-node registry-url: an empty token config must not mask npm OIDC.
   let npmrc = if @env.get_env_var("NODE_AUTH_TOKEN").unwrap_or("") == "" {
     "registry=https://registry.npmjs.org/\n"
   } else {
     "registry=https://registry.npmjs.org/\n//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}\n"
   }
-  @fs.write_file(config + "/.npmrc", npmrc)
+  @fs.write_text(config + "/.npmrc", npmrc)
   let options = [
     "--userconfig",
     config + "/.npmrc",
@@ -156,22 +159,34 @@ async fn main {
       "-" +
       version +
       ".tgz"
-    let metadata = @shell.Cmd("tar", ["-xOf", archive, "package/package.json"]).output()
-    metadata.check()
+    let metadata = @process.run(
+      "tar",
+      ["-xOf", archive, "package/package.json"],
+      stdout=Collect,
+      stderr=Collect,
+      accepted_exit_code=code => code == 0,
+    )
     validate_package(
-      @json.parse(metadata.stdout()),
+      @json.parse(metadata.stdout_text()),
       name,
       version,
       main_package,
     )
-    let digest = @shell.Cmd("sha1sum", [archive]).output()
-    digest.check()
-    let hash = digest.stdout().split(" ").next().unwrap().to_owned()
-    let remote = @shell.Cmd(
+    let digest = @process.run(
+      "sha1sum",
+      [archive],
+      stdout=Collect,
+      stderr=Collect,
+      accepted_exit_code=code => code == 0,
+    )
+    let hash = digest.stdout_text().split(" ").next().unwrap().to_owned()
+    let remote = @process.run(
       "npm",
       ["view", name + "@" + version, "dist.shasum", "--json", ..options],
-    ).output()
-    if should_publish(remote.exit_code(), @json.parse(remote.stdout()), hash) {
+      stdout=Collect,
+      stderr=Collect,
+    )
+    if should_publish(remote.exit_code, @json.parse(remote.stdout_text()), hash) {
       plans.push((platform, name, archive, hash))
     } else {
       println(
@@ -180,43 +195,50 @@ async fn main {
     }
   }
   for (platform, name, archive, hash) in plans {
-    @shell.Cmd(
-      "npm",
-      [
-        "publish",
-        archive,
-        "--access",
-        "public",
-        "--provenance",
-        "--ignore-scripts",
-        "--tag",
-        if version.contains("-") {
-          "next"
-        } else {
-          "latest"
-        },
-        ..options,
-      ],
-      cwd=root + "/npm/" + platform,
-    ).run()
+    ignore(
+      @process.run(
+        "npm",
+        [
+          "publish",
+          archive,
+          "--access",
+          "public",
+          "--provenance",
+          "--ignore-scripts",
+          "--tag",
+          if version.contains("-") {
+            "next"
+          } else {
+            "latest"
+          },
+          ..options,
+        ],
+        cwd=root + "/npm/" + platform,
+        accepted_exit_code=code => code == 0,
+      ),
+    )
     // npm may acknowledge publish before registry reads can see the version.
     // Poll only; never repeat the successful publish command.
     wait_for_published(
       async fn() {
-        let remote = @shell.Cmd(
-          "npm",
-          [
-            "view",
-            name + "@" + version,
-            "dist.shasum",
-            "--json",
-            "--prefer-online",
-            "--fetch-retries=0",
-            "--fetch-timeout=10000",
-            ..options,
-          ],
-        ).output(timeout_ms=20000)
-        (remote.exit_code(), @json.parse(remote.stdout()))
+        let remote = @async.with_timeout(20000, () => {
+          @process.run(
+            "npm",
+            [
+              "view",
+              name + "@" + version,
+              "dist.shasum",
+              "--json",
+              "--prefer-online",
+              "--fetch-retries=0",
+              "--fetch-timeout=10000",
+              ..options,
+            ],
+            stdout=Collect,
+            stderr=Collect,
+          )
+        })
+        (remote.exit_code, @json.parse(remote.stdout_text()))
       },
       async fn() { @async.sleep(10000) },
       hash,

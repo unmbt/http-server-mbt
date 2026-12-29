@@ -13,9 +13,9 @@ async fn response_for(
 ///|
 async test "N-20 mutation matrix including Range and final EOF check" {
   let dir = @fs.tmpdir(prefix="hs-n20-")
-  defer @fs.rmdir(dir, recursive=true)
+  defer @fs.remove(dir, recursive=true)
   for replacement in ["ABCDEFGHIJ", "abcdefghijklmnop", "a"] {
-    @fs.write_file(dir + "/file", "abcdefghij")
+    @fs.write_text(dir + "/file", "abcdefghij")
     @http-server-mbt.with_engine(@core.Config::default(dir), engine => {
       let response = response_for(
         engine,
@@ -24,7 +24,10 @@ async test "N-20 mutation matrix including Range and final EOF check" {
       )
       assert_eq(response.status, 206)
       assert_eq(response.read(max_len=2), b"cd")
-      @fs.write_file(dir + "/file", replacement)
+      // Windows NTFS LastWriteTime advances on the ~15.6ms system clock tick,
+      // so same-size overwrites need a tick boundary to guarantee mtime change.
+      @async.sleep(25)
+      @fs.write_text(dir + "/file", replacement)
       let changed = try {
         ignore(response.read())
         false
@@ -35,11 +38,12 @@ async test "N-20 mutation matrix including Range and final EOF check" {
       assert_true(changed)
     })
   }
-  @fs.write_file(dir + "/file", "abcdefghij")
+  @fs.write_text(dir + "/file", "abcdefghij")
   @http-server-mbt.with_engine(@core.Config::default(dir), engine => {
     let response = response_for(engine, "/file")
     assert_eq(response.read(), b"abcdefghij")
-    @fs.write_file(dir + "/file", "changed!!!")
+    @async.sleep(25)
+    @fs.write_text(dir + "/file", "changed!!!")
     let changed = try {
       ignore(response.read())
       false
@@ -54,11 +58,11 @@ async test "N-20 mutation matrix including Range and final EOF check" {
 ///|
 async test "N-20 replacement and deletion keep the opened representation" {
   let dir = @fs.tmpdir(prefix="hs-n20-swap-")
-  defer @fs.rmdir(dir, recursive=true)
-  @fs.write_file(dir + "/file", "old-version")
+  defer @fs.remove(dir, recursive=true)
+  @fs.write_text(dir + "/file", "old-version")
   @http-server-mbt.with_engine(@core.Config::default(dir), engine => {
     let response = response_for(engine, "/file")
-    @fs.write_file(dir + "/replacement", "new-version")
+    @fs.write_text(dir + "/replacement", "new-version")
     @fs.rename(dir + "/replacement", dir + "/file", replace=true)
     assert_eq(response.to_bytes(max_bytes=64), b"old-version")
     response.close()

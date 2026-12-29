@@ -1,8 +1,8 @@
 ----
 import {
-  "moonbitlang/async@0.22.7",
-  "moonbitlang/async@0.22.7/fs",
-  "moonbitlang/async@0.22.7/shell",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
   "moonbitlang/core/env",
 }
 ----
@@ -19,11 +19,12 @@ import {
 //
 
 ///|
+#derive(Debug, Eq)
 enum TargetOs {
   Windows
   Linux
   MacOS
-} derive(Debug, Eq)
+}
 
 ///|
 pub impl Show for TargetOs with fn output(self, logger) {
@@ -61,8 +62,10 @@ async fn detect_target_os() -> TargetOs {
     Some("Linux") => return Linux
     _ => ()
   }
-  let res = @shell.Cmd("uname", ["-s"]).output() catch { _ => return Linux }
-  let out = res.stdout()
+  let res = @process.run("uname", ["-s"], stdout=Collect, stderr=Collect) catch {
+    _ => return Linux
+  }
+  let out = res.stdout_text() catch { _ => "" }
   if out.contains("Darwin") {
     MacOS
   } else {
@@ -294,17 +297,28 @@ async fn find_node_lib_windows() -> String {
     }
     let file = dir + "/node-v20.16.0.lib"
     if !file_exists(file) {
-      @shell.Cmd("curl.exe", [
-        "--fail", "--location", "--silent", "--show-error", "https://nodejs.org/dist/v20.16.0/win-x64/node.lib",
-        "-o", file,
-      ]).run()
+      ignore(
+        @process.run(
+          "curl.exe",
+          [
+            "--fail", "--location", "--silent", "--show-error", "https://nodejs.org/dist/v20.16.0/win-x64/node.lib",
+            "-o", file,
+          ],
+          accepted_exit_code=code => code == 0,
+        ),
+      )
     }
     file
   }
-  let hash = @shell.Cmd("certutil", ["-hashfile", path, "SHA256"]).output()
-  hash.check()
+  let hash = @process.run(
+    "certutil",
+    ["-hashfile", path, "SHA256"],
+    stdout=Collect,
+    stderr=Collect,
+    accepted_exit_code=code => code == 0,
+  )
   if !hash
-    .stdout()
+    .stdout_text()
     .to_lower()
     .contains(
       "87056190b7cd06f40058f8e059efd328cdcc7600b825afa102c0aa5039865af5",
@@ -337,13 +351,18 @@ async fn main {
     println(
       "Static archive \{static_archive} not found! Building via scripts/build/build_cabi.mbtx...",
     )
-    let b_res = @shell.Cmd("moon", ["run", "scripts/build/build_cabi.mbtx"]).output()
-    if b_res.exit_code() != 0 {
+    let b_res = @process.run(
+      "moon",
+      ["run", "scripts/build/build_cabi.mbtx"],
+      stdout=Collect,
+      stderr=Collect,
+    )
+    if b_res.exit_code != 0 {
       println(
-        "ERROR: scripts/build/build_cabi.mbtx failed with code \{b_res.exit_code()}",
+        "ERROR: scripts/build/build_cabi.mbtx failed with code \{b_res.exit_code}",
       )
-      println("STDOUT:\n" + b_res.stdout())
-      println("STDERR:\n" + b_res.stderr())
+      println("STDOUT:\n" + b_res.stdout_text())
+      println("STDERR:\n" + b_res.stderr_text())
       fail_pipeline("failed to build C ABI static archive")
     }
   }
@@ -391,11 +410,16 @@ async fn main {
       cc_args.push("/Fo:\{obj_dst}")
       cc_args.push("c_abi/node/addon.c")
 
-      let cc_res = @shell.Cmd(tc.cc_exe, cc_args).output()
-      if cc_res.exit_code() != 0 {
+      let cc_res = @process.run(
+        tc.cc_exe,
+        cc_args,
+        stdout=Collect,
+        stderr=Collect,
+      )
+      if cc_res.exit_code != 0 {
         println("ERROR: cl.exe failed to compile addon.c:")
-        println("STDOUT:\n" + cc_res.stdout())
-        println("STDERR:\n" + cc_res.stderr())
+        println("STDOUT:\n" + cc_res.stdout_text())
+        println("STDERR:\n" + cc_res.stderr_text())
         fail_pipeline("cl.exe failed for addon.c")
       }
 
@@ -431,11 +455,16 @@ async fn main {
       if @env.get_env_var("HS_NODE_ASAN") == Some("1") {
         link_args.append(["/DEBUG", "/PDB:target/node/http_server.pdb"])
       }
-      let link_res = @shell.Cmd(tc.link_exe, link_args).output()
-      if link_res.exit_code() != 0 {
+      let link_res = @process.run(
+        tc.link_exe,
+        link_args,
+        stdout=Collect,
+        stderr=Collect,
+      )
+      if link_res.exit_code != 0 {
         println("ERROR: link.exe failed:")
-        println("STDOUT:\n" + link_res.stdout())
-        println("STDERR:\n" + link_res.stderr())
+        println("STDOUT:\n" + link_res.stdout_text())
+        println("STDERR:\n" + link_res.stderr_text())
         fail_pipeline("link.exe failed for \{out_path}")
       }
     }
@@ -445,11 +474,16 @@ async fn main {
         "-c", "-fPIC", "-O2", "-DHS_STATIC", "-I", "c_abi/node/include", "-I", "c_abi/include",
         "c_abi/node/addon.c", "-o", obj_dst,
       ]
-      let cc_res = @shell.Cmd(tc.cc_exe, cc_args).output()
-      if cc_res.exit_code() != 0 {
+      let cc_res = @process.run(
+        tc.cc_exe,
+        cc_args,
+        stdout=Collect,
+        stderr=Collect,
+      )
+      if cc_res.exit_code != 0 {
         println("ERROR: clang failed to compile addon.c:")
-        println("STDOUT:\n" + cc_res.stdout())
-        println("STDERR:\n" + cc_res.stderr())
+        println("STDOUT:\n" + cc_res.stdout_text())
+        println("STDERR:\n" + cc_res.stderr_text())
         fail_pipeline("clang failed for addon.c")
       }
 
@@ -458,11 +492,16 @@ async fn main {
         "-shared", "-fPIC", "-o", out_path, obj_dst, "target/cabi/libhs_full.a",
         "-lpthread", "-lm", "-ldl",
       ]
-      let link_res = @shell.Cmd(tc.link_exe, link_args).output()
-      if link_res.exit_code() != 0 {
+      let link_res = @process.run(
+        tc.link_exe,
+        link_args,
+        stdout=Collect,
+        stderr=Collect,
+      )
+      if link_res.exit_code != 0 {
         println("ERROR: clang failed to link \{out_path}:")
-        println("STDOUT:\n" + link_res.stdout())
-        println("STDERR:\n" + link_res.stderr())
+        println("STDOUT:\n" + link_res.stdout_text())
+        println("STDERR:\n" + link_res.stderr_text())
         fail_pipeline("clang failed for \{out_path}")
       }
     }
@@ -472,11 +511,16 @@ async fn main {
         "-c", "-fPIC", "-O2", "-DHS_STATIC", "-arch", "arm64", "-I", "c_abi/node/include",
         "-I", "c_abi/include", "c_abi/node/addon.c", "-o", obj_dst,
       ]
-      let cc_res = @shell.Cmd(tc.cc_exe, cc_args).output()
-      if cc_res.exit_code() != 0 {
+      let cc_res = @process.run(
+        tc.cc_exe,
+        cc_args,
+        stdout=Collect,
+        stderr=Collect,
+      )
+      if cc_res.exit_code != 0 {
         println("ERROR: clang failed to compile addon.c:")
-        println("STDOUT:\n" + cc_res.stdout())
-        println("STDERR:\n" + cc_res.stderr())
+        println("STDOUT:\n" + cc_res.stdout_text())
+        println("STDERR:\n" + cc_res.stderr_text())
         fail_pipeline("clang failed for addon.c")
       }
 
@@ -485,33 +529,43 @@ async fn main {
         "-dynamiclib", "-undefined", "dynamic_lookup", "-arch", "arm64", "-o", out_path,
         obj_dst, "target/cabi/libhs_full.a", "-lpthread", "-lm",
       ]
-      let link_res = @shell.Cmd(tc.link_exe, link_args).output()
-      if link_res.exit_code() != 0 {
+      let link_res = @process.run(
+        tc.link_exe,
+        link_args,
+        stdout=Collect,
+        stderr=Collect,
+      )
+      if link_res.exit_code != 0 {
         println("ERROR: clang failed to link \{out_path}:")
-        println("STDOUT:\n" + link_res.stdout())
-        println("STDERR:\n" + link_res.stderr())
+        println("STDOUT:\n" + link_res.stdout_text())
+        println("STDERR:\n" + link_res.stderr_text())
         fail_pipeline("clang failed for \{out_path}")
       }
     }
   }
 
   // Copy to target/node/ for fallback access
-  @fs.write_file(target_copy, @fs.read_file(out_path).binary())
+  @fs.write_binary(target_copy, @fs.read_binary(out_path))
 
-  let size = @fs.read_file(out_path).binary().length()
+  let size = @fs.read_binary(out_path).length()
   println("  -> Built successfully: \{out_path} (\{size} bytes)")
   println("  -> Staged copy: \{target_copy}")
 
   println("5. Performing Node.js smoke test...")
   let test_script = "const addon = require('./\{target_copy}'); const v = addon.getAbiVersion(); if (v !== 0x10001) throw new Error('Bad ABI: ' + v); console.log('Node-API ABI Version OK: 0x' + v.toString(16));"
-  let smoke_res = @shell.Cmd("node", ["-e", test_script]).output()
-  if smoke_res.exit_code() != 0 {
-    println("ERROR: Node smoke test failed with code \{smoke_res.exit_code()}:")
-    println("STDOUT:\n" + smoke_res.stdout())
-    println("STDERR:\n" + smoke_res.stderr())
+  let smoke_res = @process.run(
+    "node",
+    ["-e", test_script],
+    stdout=Collect,
+    stderr=Collect,
+  )
+  if smoke_res.exit_code != 0 {
+    println("ERROR: Node smoke test failed with code \{smoke_res.exit_code}:")
+    println("STDOUT:\n" + smoke_res.stdout_text())
+    println("STDERR:\n" + smoke_res.stderr_text())
     fail_pipeline("Node-API smoke test failed")
   }
-  println("  -> " + smoke_res.stdout().trim().to_owned())
+  println("  -> " + smoke_res.stdout_text().trim().to_owned())
 
   println("==================================================================")
   println("Node-API addon build SUCCEEDED for \{target_os}!")

@@ -1,8 +1,8 @@
 ----
 import {
-  "moonbitlang/async@0.22.7",
-  "moonbitlang/async@0.22.7/fs",
-  "moonbitlang/async@0.22.7/shell",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
   "moonbitlang/core/env",
   "moonbitlang/core/json",
 }
@@ -15,63 +15,101 @@ import {
 
 ///|
 async fn command(args : Array[String]) -> String {
-  let result = @shell.Cmd("docker", args).output()
-  result.check()
-  result.stdout().trim().to_owned()
+  let result = @process.run(
+    "docker",
+    args,
+    stdout=Collect,
+    stderr=Collect,
+    accepted_exit_code=code => code == 0,
+  )
+  result.stdout_text().trim().to_owned()
 }
 
 ///|
 async fn request(url : String, args? : Array[String] = []) -> String {
-  let result = @shell.Cmd(
+  let result = @process.run(
     "curl",
     [
       "--fail", "--silent", "--show-error", "--retry", "30", "--retry-connrefused",
       "--retry-delay", "1", "--max-time", "10", ..args, url,
     ],
-  ).output()
-  result.check()
-  result.stdout()
+    stdout=Collect,
+    stderr=Collect,
+    accepted_exit_code=code => code == 0,
+  )
+  result.stdout_text()
 }
 
 ///|
 async fn main {
-  let os = @shell.Cmd("uname", ["-s"]).output()
-  os.check()
-  assert_eq(os.stdout().trim(), "Linux")
-  @shell.Cmd("moon", ["run", "scripts/maintenance/stage_licenses.mbtx"]).run()
+  let os = @process.run(
+    "uname",
+    ["-s"],
+    stdout=Collect,
+    stderr=Collect,
+    accepted_exit_code=code => code == 0,
+  )
+  assert_eq(os.stdout_text().trim(), "Linux")
+  ignore(
+    @process.run(
+      "moon",
+      ["run", "scripts/maintenance/stage_licenses.mbtx"],
+      accepted_exit_code=code => code == 0,
+    ),
+  )
   let out = "target/candidate/containers"
   if !@fs.exists(out) {
     @fs.mkdir(out, recursive=true)
   }
   let context = @fs.tmpdir(prefix="hs-container-")
-  @shell.Cmd("cp", ["-R", "target/candidate/licenses", context + "/licenses"]).run()
+  ignore(
+    @process.run(
+      "cp",
+      ["-R", "target/candidate/licenses", context + "/licenses"],
+      accepted_exit_code=code => code == 0,
+    ),
+  )
   let fixtures = context + "/fixtures"
   @fs.mkdir(fixtures)
-  @fs.write_file(fixtures + "/hello.txt", "hello moonbit\n")
+  @fs.write_text(fixtures + "/hello.txt", "hello moonbit\n")
   // Private local trust only: verify DNS through Docker's named service and TLS
   // against this explicit root. Certificate validity does not depend on a fixture date.
-  @shell.Cmd("openssl", [
-    "req",
-    "-x509",
-    "-newkey",
-    "rsa:2048",
-    "-nodes",
-    "-days",
-    "2",
-    "-subj",
-    "/CN=origin.test",
-    "-addext",
-    "subjectAltName=DNS:origin.test",
-    "-keyout",
-    fixtures + "/key.pem",
-    "-out",
-    fixtures + "/cert.pem",
-  ]).run()
-  @shell.Cmd("chmod", ["644", fixtures + "/key.pem"]).run()
+  ignore(
+    @process.run(
+      "openssl",
+      [
+        "req",
+        "-x509",
+        "-newkey",
+        "rsa:2048",
+        "-nodes",
+        "-days",
+        "2",
+        "-subj",
+        "/CN=origin.test",
+        "-addext",
+        "subjectAltName=DNS:origin.test",
+        "-keyout",
+        fixtures + "/key.pem",
+        "-out",
+        fixtures + "/cert.pem",
+      ],
+      accepted_exit_code=code => code == 0,
+    ),
+  )
+  ignore(
+    @process.run(
+      "chmod",
+      ["644", fixtures + "/key.pem"],
+      accepted_exit_code=code => code == 0,
+    ),
+  )
   let network = "hs-candidate-" +
     @env.get_env_var("GITHUB_RUN_ID").unwrap_or("local")
   ignore(command(["network", "create", network]))
-  defer ignore(command(["network", "rm", network]))
+  defer @async.protect_from_cancel(() => {
+    ignore(command(["network", "rm", network]))
+  })
   let records : Array[Json] = []
   for flavor in ["thin", "full"] {
     let name = if flavor == "thin" {
@@ -80,13 +118,18 @@ async fn main {
       "http-server-mbt"
     }
     let artifact = "target/candidate/cli/" + name + "-linux-amd64"
-    let hash = @shell.Cmd("sha256sum", [artifact]).output()
-    hash.check()
-    let expected = hash.stdout().split(" ").next().unwrap().to_owned()
-    @fs.write_file(context + "/" + name, @fs.read_file(artifact))
-    @fs.write_file(
+    let hash = @process.run(
+      "sha256sum",
+      [artifact],
+      stdout=Collect,
+      stderr=Collect,
+      accepted_exit_code=code => code == 0,
+    )
+    let expected = hash.stdout_text().split(" ").next().unwrap().to_owned()
+    @fs.write_binary(context + "/" + name, @fs.read_binary(artifact))
+    @fs.write_binary(
       context + "/Dockerfile",
-      @fs.read_file(
+      @fs.read_binary(
         if flavor == "thin" {
           "Dockerfile.thin"
         } else {
@@ -110,7 +153,7 @@ async fn main {
         args.push("BASE_IMAGE=scratch")
       }
       args.push(context)
-      @shell.Cmd("docker", args).run()
+      ignore(@process.run("docker", args, accepted_exit_code=code => code == 0))
       let image = @json.parse(command(["image", "inspect", tag]))
       guard image
         is [
@@ -138,7 +181,7 @@ async fn main {
         "-p",
         "8080",
       ])
-      defer ignore(command(["rm", "-f", id]))
+      defer @async.protect_from_cancel(() => ignore(command(["rm", "-f", id])))
       let port = command(["port", id, "8080/tcp"])
         .split(":")
         .to_array()
@@ -164,9 +207,14 @@ async fn main {
       ignore(
         command(["cp", id + ":/usr/local/bin/" + name, context + "/from-image"]),
       )
-      let actual = @shell.Cmd("sha256sum", [context + "/from-image"]).output()
-      actual.check()
-      assert_eq(actual.stdout().split(" ").next().unwrap(), expected)
+      let actual = @process.run(
+        "sha256sum",
+        [context + "/from-image"],
+        stdout=Collect,
+        stderr=Collect,
+        accepted_exit_code=code => code == 0,
+      )
+      assert_eq(actual.stdout_text().split(" ").next().unwrap(), expected)
       let received_licenses = context + "/licenses-" + flavor + "-" + base
       ignore(
         command([
@@ -175,9 +223,15 @@ async fn main {
           received_licenses,
         ]),
       )
-      @shell.Cmd("moon", [
-        "run", "scripts/check/check_licenses.mbtx", "--bundle", received_licenses,
-      ]).run()
+      ignore(
+        @process.run(
+          "moon",
+          [
+            "run", "scripts/check/check_licenses.mbtx", "--bundle", received_licenses,
+          ],
+          accepted_exit_code=code => code == 0,
+        ),
+      )
       ignore(command(["stop", "--time", "8", id]))
       let stopped = @json.parse(command(["inspect", id]))
       guard stopped
@@ -211,7 +265,9 @@ async fn main {
           "--key",
           "/data/key.pem",
         ])
-        defer ignore(command(["rm", "-f", origin]))
+        defer @async.protect_from_cancel(() => {
+          ignore(command(["rm", "-f", origin]))
+        })
         let proxy = command([
           "run",
           "-d",
@@ -232,7 +288,9 @@ async fn main {
           "--ca-file",
           "/data/cert.pem",
         ])
-        defer ignore(command(["rm", "-f", proxy]))
+        defer @async.protect_from_cancel(() => {
+          ignore(command(["rm", "-f", proxy]))
+        })
         let proxy_port = command(["port", proxy, "8080/tcp"])
           .split(":")
           .to_array()
@@ -259,5 +317,5 @@ async fn main {
       })
     }
   }
-  @fs.write_file(out + "/matrix.json", Json(records).stringify(indent=2))
+  @fs.write_text(out + "/matrix.json", Json(records).stringify(indent=2))
 }

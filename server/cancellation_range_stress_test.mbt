@@ -42,8 +42,8 @@ fn m6_edge_parse_int(s : StringView) -> Int32? {
 async fn m6_edge_read_headers(conn : @socket.Tcp) -> Map[String, String] {
   let headers : Map[String, String] = Map([])
   for ;; {
-    let line = match conn.read_until("\r\n") {
-      Some(s) => s
+    let line = match conn.read_until(b"\r\n") {
+      Some(s) => @utf8.decode_lossy(s)
       None => break
     }
     if line.length() == 0 {
@@ -66,12 +66,12 @@ async fn m6_edge_request(
   port : Int32,
   raw_req : String,
 ) -> (Int32, Map[String, String], Bytes) {
-  let addr = @socket.Addr::new(0x7F000001, port)
+  let addr = @socket.Addr(@socket.IpAddr::v4(0x7F000001U), port.to_uint16())
   let conn = @socket.Tcp::connect(addr)
   defer conn.close()
-  conn.write(raw_req)
-  let status_line = match conn.read_until("\r\n") {
-    Some(s) => s
+  conn.write(@utf8.encode(raw_req))
+  let status_line = match conn.read_until(b"\r\n") {
+    Some(s) => @utf8.decode_lossy(s)
     None => abort("m6_edge_request: missing status line")
   }
   let status = m6_edge_parse_status(status_line)
@@ -101,7 +101,7 @@ async test "cancellation and range: in-flight request cancellation and drain und
   let test_bytes = Bytes::makei(file_size, fn(i) {
     ((i * 37 + 13) % 256).to_byte()
   })
-  @fs.write_file(test_file, test_bytes)
+  @fs.write_binary(test_file, test_bytes)
   defer (@fs.remove(test_file) catch { _ => () })
 
   @server.with_server_at(config, 0, async fn(server) {
@@ -114,14 +114,17 @@ async test "cancellation and range: in-flight request cancellation and drain und
     @async.with_task_group() <| group => {
       for _ in 0..<num_readers {
         let _ = group.spawn(allow_failure=false, () => {
-          let addr = @socket.Addr::new(0x7F000001, port)
+          let addr = @socket.Addr(
+            @socket.IpAddr::v4(0x7F000001U),
+            port.to_uint16(),
+          )
           let conn = @socket.Tcp::connect(addr)
           defer conn.close()
           conn.write(
-            "GET /m6_edge_drain_8m.dat HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+            b"GET /m6_edge_drain_8m.dat HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
           )
-          let status_line = match conn.read_until("\r\n") {
-            Some(s) => s
+          let status_line = match conn.read_until(b"\r\n") {
+            Some(s) => @utf8.decode_lossy(s)
             None => abort("in-flight reader missing status line")
           }
           let status = m6_edge_parse_status(status_line)
@@ -194,12 +197,15 @@ async test "cancellation and range: stop_and_drain timeout enforcement on unresp
       let stalled_conn_ref : Ref[@socket.Tcp?] = Ref(None)
       let client_done = Ref(false)
       let _ = group.spawn(allow_failure=true, () => {
-        let addr = @socket.Addr::new(0x7F000001, port)
+        let addr = @socket.Addr(
+          @socket.IpAddr::v4(0x7F000001U),
+          port.to_uint16(),
+        )
         let conn = @socket.Tcp::connect(addr)
         defer conn.close()
         stalled_conn_ref.val = Some(conn)
         conn.write(
-          "GET /hello.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+          b"GET /hello.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
         )
         let mut wait_cycles = 0
         while !client_done.val && wait_cycles < 200 {
@@ -237,7 +243,7 @@ async test "cancellation and range: concurrent rapid connect disconnect churn un
   @server.with_server_at(config, 0, async fn(server) {
     defer server.stop()
     let port = server.port()
-    let addr = @socket.Addr::new(0x7F000001, port)
+    let addr = @socket.Addr(@socket.IpAddr::v4(0x7F000001U), port.to_uint16())
 
     // Wave 1: Immediate TCP connect and close (0 bytes sent)
     for _ in 0..<20 {
@@ -254,7 +260,7 @@ async test "cancellation and range: concurrent rapid connect disconnect churn un
     for pattern in truncated_patterns {
       for _ in 0..<2 {
         let conn = @socket.Tcp::connect(addr)
-        conn.write(pattern)
+        conn.write(@utf8.encode(pattern))
         conn.close()
         @async.pause()
       }
@@ -264,7 +270,7 @@ async test "cancellation and range: concurrent rapid connect disconnect churn un
     for _ in 0..<15 {
       let conn = @socket.Tcp::connect(addr)
       conn.write(
-        "GET /hello.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        b"GET /hello.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
       )
       let _ = conn.read_exactly(4) // reads "HTTP"
       conn.close()
@@ -275,7 +281,7 @@ async test "cancellation and range: concurrent rapid connect disconnect churn un
     for i in 0..<10 {
       // Churn connection
       let bad_conn = @socket.Tcp::connect(addr)
-      bad_conn.write("G")
+      bad_conn.write(b"G")
       bad_conn.close()
       @async.pause()
 
@@ -586,7 +592,7 @@ async test "cancellation and range: range boundary edge cases and invalid range 
   let bin_bytes = Bytes::makei(bin_size, fn(i) {
     ((i * 41 + 19) % 251).to_byte()
   })
-  @fs.write_file(bin_path, bin_bytes)
+  @fs.write_binary(bin_path, bin_bytes)
   defer (@fs.remove(bin_path) catch { _ => () })
 
   @server.with_server_at(config, 0, async fn(server) {
@@ -637,15 +643,15 @@ async fn m6_edge_run_cycle(config : @core.Config) -> Unit {
   @server.with_server_at(config, 0, async fn(server) {
     defer server.stop()
     let port = server.port()
-    let addr = @socket.Addr::new(0x7F000001, port)
+    let addr = @socket.Addr(@socket.IpAddr::v4(0x7F000001U), port.to_uint16())
 
     // 1. 10 abrupt disconnects mid-stream with cooperative yield
     for _ in 0..<10 {
       let conn = @socket.Tcp::connect(addr)
       conn.write(
-        "GET /hello.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        b"GET /hello.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
       )
-      let _ = conn.read_until("\r\n")
+      let _ = conn.read_until(b"\r\n")
       conn.close()
       @async.pause()
     }

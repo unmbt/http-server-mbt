@@ -10,7 +10,11 @@ priv type NativeResponse
 pub extern "C" fn register(entry : FuncRef[() -> Unit]) = "hs_bridge_register"
 
 ///|
-extern "C" fn attach(fd : @types.Fd) = "hs_bridge_attach"
+extern "C" fn attach() -> @types.Fd = "hs_bridge_attach"
+
+///|
+#borrow(fd)
+extern "C" fn fd_valid(fd : @types.Fd) -> Bool = "hs_bridge_fd_valid"
 
 ///|
 extern "C" fn ack() = "hs_bridge_ack"

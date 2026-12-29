@@ -1,9 +1,11 @@
 import {
-  "moonbitlang/async",
-  "moonbitlang/async/pipe",
-  "moonbitlang/async/types",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/raw_fd",
+  "moonbitlang/core/async/types",
   "moonbitlang/core/encoding/utf8",
 }
+
+pkgtype(kind: "library")
 
 options(
   "native-stub": [ "native.c" ],

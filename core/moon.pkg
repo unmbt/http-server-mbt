@@ -1,4 +1,13 @@
 // Core package
+import {
+  "moonbitlang/core/encoding/base64",
+  "moonbitlang/core/encoding/percent",
+  "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/string",
+}
+
+pkgtype(kind: "library")
+
 options(
   link: { "native": { "cc-flags": "${build.HS_C_FLAGS}" } },
 )

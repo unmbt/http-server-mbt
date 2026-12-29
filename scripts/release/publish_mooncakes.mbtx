@@ -1,8 +1,8 @@
 ----
 import {
-  "moonbitlang/async@0.22.7",
-  "moonbitlang/async@0.22.7/fs",
-  "moonbitlang/async@0.22.7/shell",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
   "moonbitlang/core/env",
   "moonbitlang/core/json",
 }
@@ -29,20 +29,29 @@ async fn main {
     fail("MOONCAKES_CREDENTIALS must contain credentials.json as JSON")
   }
   let source = @fs.tmpdir(prefix="hs-mooncakes-release-")
-  defer (@fs.rmdir(source, recursive=true) catch { _ => () })
-  @shell.Cmd("tar", [
-    "-xzf", "target/release/moonbit-source.tar.gz", "-C", source,
-  ]).run()
-  let version = @shell.Cmd("moon", [
-    "run",
-    "scripts/maintenance/gen_version.mbtx",
-    "--print",
-    source + "/moon.mod",
-  ]).output()
-  version.check()
+  defer (@fs.remove(source, recursive=true) catch { _ => () })
+  ignore(
+    @process.run(
+      "tar",
+      ["-xzf", "target/release/moonbit-source.tar.gz", "-C", source],
+      accepted_exit_code=code => code == 0,
+    ),
+  )
+  let version = @process.run(
+    "moon",
+    [
+      "run",
+      "scripts/maintenance/gen_version.mbtx",
+      "--print",
+      source + "/moon.mod",
+    ],
+    stdout=Collect,
+    stderr=Collect,
+    accepted_exit_code=code => code == 0,
+  )
   assert_eq(
     @env.get_env_var("GITHUB_REF").unwrap(),
-    "refs/tags/v" + version.stdout().trim().to_owned(),
+    "refs/tags/v" + version.stdout_text().trim().to_owned(),
   )
   let moon_home = @env.get_env_var("MOON_HOME").unwrap_or(
     @env.get_env_var("HOME").unwrap() + "/.moon",
@@ -54,8 +63,21 @@ async fn main {
   if !@fs.exists(moon_home) {
     @fs.mkdir(moon_home, recursive=true)
   }
-  @fs.write_file(credential_file, credentials)
+  @fs.write_text(credential_file, credentials)
   defer (@fs.remove(credential_file) catch { _ => () })
-  @shell.Cmd("chmod", ["600", credential_file]).run()
-  @shell.Cmd("moon", ["publish"], cwd=source).run()
+  ignore(
+    @process.run(
+      "chmod",
+      ["600", credential_file],
+      accepted_exit_code=code => code == 0,
+    ),
+  )
+  ignore(
+    @process.run(
+      "moon",
+      ["publish"],
+      cwd=source,
+      accepted_exit_code=code => code == 0,
+    ),
+  )
 }

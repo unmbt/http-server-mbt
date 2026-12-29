@@ -1,8 +1,8 @@
 ----
 import {
-  "moonbitlang/async@0.22.7",
-  "moonbitlang/async@0.22.7/fs",
-  "moonbitlang/async@0.22.7/shell",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
   "moonbitlang/core/env",
 }
 ----
@@ -33,7 +33,9 @@ async fn main {
     (if windows { ".exe" } else { "" })
   let sanitizers = if windows { "address" } else { "address,undefined" }
   let mac = !windows &&
-    @shell.Cmd("uname", ["-s"]).output().stdout().trim() == "Darwin"
+    @process.run("uname", ["-s"], stdout=Collect, stderr=Collect)
+    .stdout_text()
+    .trim() == "Darwin"
   let args = [
     "-std=c11",
     "-O1",
@@ -52,19 +54,23 @@ async fn main {
   // Apple's clang knows the active Xcode SDK; the separately installed LLVM
   // clang has no default macOS sysroot on the Actions runner.
   let compiler = if mac { "/usr/bin/clang" } else { "clang" }
-  @shell.Cmd(compiler, args).run()
+  ignore(@process.run(compiler, args, accepted_exit_code=code => code == 0))
   let abi_binary = "target/sanitizer/abi-owner" + (if windows { ".exe" } else { "" })
   let abi_args = args.map(arg => if arg == "tests/native_sanitizer/main.c" { "tests/native_sanitizer/abi.c" } else if arg == binary { abi_binary } else { arg })
-  @shell.Cmd(compiler, abi_args).run()
+  ignore(@process.run(compiler, abi_args, accepted_exit_code=code => code == 0))
   if windows {
-    let resource = @shell.Cmd("clang", ["--print-resource-dir"])
-      .output()
-      .stdout()
-      .trim()
-      .to_owned()
-    @fs.write_file(
+    let resource = @process.run(
+      "clang",
+      ["--print-resource-dir"],
+      stdout=Collect,
+      stderr=Collect,
+    )
+    .stdout_text()
+    .trim()
+    .to_owned()
+    @fs.write_binary(
       "target/sanitizer/clang_rt.asan_dynamic-x86_64.dll",
-      @fs.read_file(resource + "/lib/windows/clang_rt.asan_dynamic-x86_64.dll").binary(),
+      @fs.read_binary(resource + "/lib/windows/clang_rt.asan_dynamic-x86_64.dll"),
     )
   }
   let rounds = if @env.get_env_var("HS_EXTENDED_EXPLORATION") == Some("1") {
@@ -73,35 +79,54 @@ async fn main {
     "128"
   }
   for
-    seed in @fs.read_file("testdata/native_sanitizer/seeds.txt")
-    .text()
+    seed in @fs.read_text("testdata/native_sanitizer/seeds.txt")
     .split("\n") {
     let seed = seed.trim().to_owned()
     if seed == "" {
       continue
     }
     // LeakSanitizer is supported on this Linux runner, but not on macOS or Windows.
-    let result = @shell.Cmd(
-      binary,
-      ["testdata/public", seed, rounds],
-      env=Map([
-        (
-          "ASAN_OPTIONS",
-          "detect_leaks=" + (if windows || mac { "0" } else { "1" }),
-        ),
-      ]),
-    ).output(timeout_ms=300000)
-    @fs.write_file(
+    let result = @async.with_timeout(300000, () => {
+      @process.run(
+        binary,
+        ["testdata/public", seed, rounds],
+        extra_env=Map([
+          (
+            "ASAN_OPTIONS",
+            "detect_leaks=" + (if windows || mac { "0" } else { "1" }),
+          ),
+        ]),
+        stdout=Collect,
+        stderr=Collect,
+      )
+    })
+    @fs.write_text(
       "target/sanitizer/" + seed + ".log",
-      result.stdout() + result.stderr(),
+      result.stdout_text() + result.stderr_text(),
     )
-    result.check()
-    let abi_result = @shell.Cmd(abi_binary, [seed], env=Map([("ASAN_OPTIONS", "detect_leaks=" + (if windows || mac { "0" } else { "1" }))])).output(timeout_ms=60000)
-    @fs.write_file("target/sanitizer/abi-" + seed + ".log", abi_result.stdout() + abi_result.stderr())
-    abi_result.check()
+    assert_eq(result.exit_code, 0)
+    let abi_result = @async.with_timeout(60000, () => {
+      @process.run(
+        abi_binary,
+        [seed],
+        extra_env=Map([
+          (
+            "ASAN_OPTIONS",
+            "detect_leaks=" + (if windows || mac { "0" } else { "1" }),
+          ),
+        ]),
+        stdout=Collect,
+        stderr=Collect,
+      )
+    })
+    @fs.write_text(
+      "target/sanitizer/abi-" + seed + ".log",
+      abi_result.stdout_text() + abi_result.stderr_text(),
+    )
+    assert_eq(abi_result.exit_code, 0)
     println(
       result
-      .stdout()
+      .stdout_text()
       .split("\n")
       .filter(s => s.contains("drained"))
       .to_array()

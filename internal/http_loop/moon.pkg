@@ -1,0 +1,23 @@
+import {
+  "unmbt/http-server-mbt/internal/native",
+  "unmbt/http-server-mbt/internal/framing",
+  "unmbt/http-server-mbt" @root,
+  "unmbt/http-server-mbt/core",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/socket",
+  "moonbitlang/core/async/io",
+  "moonbitlang/core/async/types",
+  "moonbitlang/core/encoding/utf8",
+}
+
+pkgtype(kind: "library")
+
+options(
+  link: {
+    "native": {
+      "cc-flags": "${build.HS_C_FLAGS}",
+      "stub-cc-flags": "${build.HS_C_FLAGS}",
+    },
+  },
+  targets: { "*.mbt": [ "native" ] },
+)

@@ -3,11 +3,11 @@
 /// per line, or empty bytes when enumeration finds nothing. The C stub only
 /// performs the syscall enumeration (getaddrinfo on Windows, getifaddrs on
 /// POSIX); loopback filtering and display stay here.
-#cfg(any(target="native", target="llvm"))
+#cfg(target="native")
 extern "c" fn local_ips_ffi() -> Bytes = "http_server_cli_local_ips"
 
 ///|
-#cfg(not(any(target="native", target="llvm")))
+#cfg(not(target="native"))
 fn local_ips_ffi() -> Bytes {
   b""
 }

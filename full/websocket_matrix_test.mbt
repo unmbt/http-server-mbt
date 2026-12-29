@@ -1,6 +1,6 @@
 ///|
 async test "N-22 raw WebSocket frames survive all plain and TLS combinations" {
-  let cert = @fs.read_file("testdata/tls/server_cert.pem").binary()
+  let cert = @fs.read_binary("testdata/tls/server_cert.pem")
   // One large masked binary frame crosses four body blocks; control and
   // fragmented frames before it must be preserved without message decoding.
   let large = b"\x82\xff\x00\x00\x00\x00\x00\x04\x00\x00\x01\x02\x03\x04" +
@@ -8,7 +8,7 @@ async test "N-22 raw WebSocket frames survive all plain and TLS combinations" {
   for inbound_tls in [false, true] {
     for upstream_tls in [false, true] {
       let listener = @socket.TcpServer(
-        @socket.Addr::new(0x7f000001, 0),
+        @socket.Addr(@socket.IpAddr::v4(0x7f000001U), 0),
         reuse_addr=true,
       )
       defer listener.close()
@@ -38,18 +38,20 @@ async test "N-22 raw WebSocket frames survive all plain and TLS combinations" {
         },
         ca_file: Some("testdata/tls/server_cert.pem"),
         websocket: true,
-        proxy: Some("\{scheme}://localhost:\{listener.addr.port()}"),
+        proxy: Some("\{scheme}://localhost:\{listener.local_addr().port}"),
       }
       @async.with_task_group() <| tasks => {
         let echo = tasks.spawn(() => {
-          let (tcp, _) = listener.accept()
+          let tcp = listener.accept()
           defer tcp.close()
           let transport = acceptor.accept(tcp)
           defer transport.close()
-          let request = transport.reader.read_until("\r\n\r\n").unwrap()
+          let request = @utf8.decode_lossy(
+            transport.reader.read_until(b"\r\n\r\n").unwrap(),
+          )
           assert_true(request.contains("sec-websocket-protocol: sample"))
           transport.writer.write(
-            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\nSec-WebSocket-Protocol: sample\r\n\r\n",
+            b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\nSec-WebSocket-Protocol: sample\r\n\r\n",
           )
           // Masked ping, fragmented binary, continuation: tunnel must preserve all bytes.
           let frames = b"\x89\x81\x01\x02\x03\x04\x79\x02\x81\x01\x02\x03\x04\x79\x80\x81\x01\x02\x03\x04\x78"
@@ -61,7 +63,7 @@ async test "N-22 raw WebSocket frames survive all plain and TLS combinations" {
         @full.with_server_at(config, 0, server => {
           let tcp = @socket.Tcp::connect_to_host(
             "localhost",
-            port=server.port(),
+            port=server.port().to_uint16(),
           )
           defer tcp.close()
           let tls_client = @tls.TlsAcceptor::new_client(ca=cert)
@@ -75,11 +77,13 @@ async test "N-22 raw WebSocket frames survive all plain and TLS combinations" {
           defer client.close()
           let frames = b"\x89\x81\x01\x02\x03\x04\x79\x02\x81\x01\x02\x03\x04\x79\x80\x81\x01\x02\x03\x04\x78"
           client.writer.write(
-            "GET /socket HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: sample\r\n\r\n",
+            b"GET /socket HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: sample\r\n\r\n",
           )
           // Send immediately to exercise parser pre-read preservation across upgrade.
           client.writer.write(frames)
-          let response = client.reader.read_until("\r\n\r\n").unwrap()
+          let response = @utf8.decode_lossy(
+            client.reader.read_until(b"\r\n\r\n").unwrap(),
+          )
           assert_true(response.contains("101 Switching Protocols"))
           assert_true(response.contains("sec-websocket-protocol: sample"))
           assert_eq(client.reader.read_exactly(frames.length()), frames)

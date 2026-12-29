@@ -1,78 +1,20 @@
 ///|
 /// RFC 6455 handshake digest only; not a cryptographic signature or file validator.
 fn websocket_accept(key : String) -> String {
-  let input = @utf8.encode(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
-  let data = input.to_array()
-  data.push(b'\x80')
-  while data.length() % 64 != 56 {
-    data.push(b'\x00')
-  }
-  let bits = input.length().to_uint64() * 8UL
-  for i in 0..<8 {
-    data.push(((bits >> ((7 - i) * 8)) & 255UL).to_byte())
-  }
-  let h : FixedArray[UInt32] = [
-    0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0,
-  ]
-  let w = FixedArray::make(80, 0U)
-  for block in 0..<(data.length() / 64) {
-    for i in 0..<16 {
-      let j = block * 64 + i * 4
-      w[i] = (data[j].to_uint() << 24) |
-        (data[j + 1].to_uint() << 16) |
-        (data[j + 2].to_uint() << 8) |
-        data[j + 3].to_uint()
-    }
-    for i in 16..<80 {
-      w[i] = rotate(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1)
-    }
-    let mut a = h[0]
-    let mut b = h[1]
-    let mut c = h[2]
-    let mut d = h[3]
-    let mut e = h[4]
-    for i in 0..<80 {
-      let (f, k) = if i < 20 {
-        ((b & c) | ((b ^ 0xffffffffU) & d), 0x5a827999U)
-      } else if i < 40 {
-        (b ^ c ^ d, 0x6ed9eba1U)
-      } else if i < 60 {
-        ((b & c) | (b & d) | (c & d), 0x8f1bbcdcU)
-      } else {
-        (b ^ c ^ d, 0xca62c1d6U)
-      }
-      let next = rotate(a, 5) + f + e + k + w[i]
-      e = d
-      d = c
-      c = rotate(b, 30)
-      b = a
-      a = next
-    }
-    h[0] += a
-    h[1] += b
-    h[2] += c
-    h[3] += d
-    h[4] += e
-  }
   @base64.encode(
-    Bytes::makei(20, i => ((h[i / 4] >> ((3 - i % 4) * 8)) & 255U).to_byte()),
+    @sha1.sum(@utf8.encode(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")),
   )
 }
 
 ///|
-fn rotate(value : UInt32, bits : Int32) -> UInt32 {
-  (value << bits) | (value >> (32 - bits))
-}
-
-///|
 async fn tunnel_copy(
-  reader : &@io.Reader,
-  writer : &@io.Writer,
+  reader : &@io.BinaryReader,
+  writer : &@io.BinaryWriter,
   block : Int32,
 ) -> Unit {
   let buffer = FixedArray::make(block, b'\x00')
   for ;; {
-    let n = reader.read(buffer)
+    let n = reader.read_into(buffer.mut_view())
     if n == 0 {
       return
     }
@@ -95,13 +37,8 @@ async fn proxy_websocket(
   defer @native.release_body(charge)
   match @core.evaluate_security_policies(server.config, request) {
     Proceed => ()
-    _ => {
-      // Reuse the engine to preserve auth/CORS headers on rejected upgrades.
-      match server.engine.handle(request) {
-        @root.HandleResult::Handled(response) =>
-          ignore(send_response(client, response, true))
-        _ => ignore(send_fallback_status(client, 403, "Forbidden"))
-      }
+    decision => {
+      ignore(send_security_decision(client, request.meth, decision))
       return
     }
   }
@@ -148,7 +85,7 @@ async fn proxy_websocket(
   defer upstream.close()
   let head = StringBuilder()
   head.write_string(
-    "GET \{target.base_path}\{path} HTTP/1.1\r\nHost: \{target.host}:\{target.port}\r\n",
+    "GET \{target.base_path}\{path} HTTP/1.1\r\nHost: \{format_host_header(target)}\r\n",
   )
   for key, value in headers {
     if key != "host" {
@@ -156,7 +93,7 @@ async fn proxy_websocket(
     }
   }
   head.write_string("\r\n")
-  upstream.writer.write(head.to_string())
+  upstream.writer.write(@utf8.encode(head.to_string()))
   let remote = @framing.Connection::new(upstream.reader)
   let line = remote.line(limit=8192)
   let reply = remote.headers()
@@ -195,11 +132,11 @@ async fn proxy_websocket(
     response.write_string("\{key}: \{value}\r\n")
   }
   response.write_string("\r\n")
-  client.writer.write(response.to_string())
+  client.writer.write(@utf8.encode(response.to_string()))
   @async.with_task_group() <| group => {
     let completed = Ref(0)
     let clean = Ref(true)
-    let changed = @async.CondVar::Cond()
+    let changed = @async.Cond()
     let first = group.spawn(allow_failure=true, () => {
       defer {
         completed.val += 1

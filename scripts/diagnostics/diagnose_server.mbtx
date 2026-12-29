@@ -1,8 +1,8 @@
 ----
 import {
-  "moonbitlang/async@0.22.7",
-  "moonbitlang/async@0.22.7/fs",
-  "moonbitlang/async@0.22.7/shell",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
 }
 ----
 
@@ -16,20 +16,21 @@ async fn main {
       continue
     }
     println("START " + file)
-    let result = @shell.Cmd("moon", [
-      "test",
-      "--target",
-      "native",
-      "server/" + file,
-      "--verbose",
-    ]).output(timeout_ms=45000) catch {
+    let result = @async.with_timeout(45000, () => {
+      @process.run(
+        "moon",
+        ["test", "--target", "native", "server/" + file, "--verbose"],
+        stdout=Collect,
+        stderr=Collect,
+      )
+    }) catch {
       e => {
         println("TIMEOUT " + file + " " + e.to_string())
         continue
       }
     }
-    println(result.stdout())
-    println(result.stderr())
-    println("EXIT \{result.exit_code()} " + file)
+    println(result.stdout_text())
+    println(result.stderr_text())
+    println("EXIT \{result.exit_code} " + file)
   }
 }

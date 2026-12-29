@@ -1,8 +1,8 @@
 ----
 import {
-  "moonbitlang/async@0.22.7",
-  "moonbitlang/async@0.22.7/fs",
-  "moonbitlang/async@0.22.7/shell",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
 }
 ----
 
@@ -10,66 +10,78 @@ import {
 // A successful run validates this scope only. It never publishes a registry.
 
 ///|
+async fn run_ok(cmd : String, args : Array[String]) -> Unit {
+  ignore(@process.run(cmd, args, accepted_exit_code=code => code == 0))
+}
+
+///|
 async fn main {
   for
     script in [
       "scripts/maintenance/stage_licenses.mbtx", "scripts/check/check_licenses.mbtx",
     ] {
-    @shell.Cmd("moon", ["test", script, "--deny-warn", "--warn-list", "-cancellable_defer-deprecated_syntax"]).run()
+    run_ok("moon", ["test", script, "--deny-warn"])
   }
-  @shell.Cmd("moon", ["run", "scripts/maintenance/gen_version.mbtx", "--check"]).run()
-  @shell.Cmd("moon", [
-    "test", "scripts/maintenance/gen_version.mbtx", "--deny-warn", "--warn-list", "-cancellable_defer-deprecated_syntax",
-  ]).run()
+  run_ok("moon", ["run", "scripts/maintenance/gen_version.mbtx", "--check"])
+  run_ok("moon", [
+    "test", "scripts/maintenance/gen_version.mbtx", "--deny-warn",
+  ])
   for script in ["release_gate", "publish_npm", "verify_candidates"] {
-    @shell.Cmd("moon", [
+    run_ok("moon", [
       "test",
       "scripts/release/" + script + ".mbtx",
-      "--deny-warn", "--warn-list", "-cancellable_defer-deprecated_syntax",
-    ]).run()
+      "--deny-warn",
+    ])
   }
-  let version = @shell.Cmd("moon", ["version", "--all"]).output()
-  version.check()
-  if !version.stdout().contains("0.1.20261104") {
+  let version = @process.run(
+    "moon",
+    ["version", "--all"],
+    stdout=Collect,
+    stderr=Collect,
+    accepted_exit_code=code => code == 0,
+  )
+  let version_out = version.stdout_text()
+  if !version_out.contains("0.1.20261218") {
     fail(
-      "expected Moon 0.1.20261104; dependency upgrades require a reviewed change",
+      "expected Moon 0.1.20261218; dependency upgrades require a reviewed change",
     )
   }
-  if !version.stdout().contains("0.10.20+65efd5b93") {
+  if !version_out.contains("1.0.0-rc3+59b6157b9") {
     fail(
-      "expected moonc 0.10.20+65efd5b93; toolchain upgrades require a reviewed change",
+      "expected moonc 1.0.0-rc3+59b6157b9; toolchain upgrades require a reviewed change",
     )
   }
-  if !@fs.read_file("moon.mod").text().contains("moonbitlang/async@0.22.7") {
-    fail("async pin drifted")
+  let legacy_async = "moonbitlang/" + "async"
+  if @fs.read_text("moon.mod").contains(legacy_async) {
+    fail("third-party \{legacy_async} must not appear in moon.mod")
   }
-  assert_eq(@fs.read_file("testdata/public/hello.txt").binary().length(), 14)
-  @shell.Cmd("moon", ["run", "scripts/check/check_automation.mbtx"]).run()
-  @shell.Cmd("moon", ["check", "--target", "native", "--deny-warn", "--warn-list", "-cancellable_defer-deprecated_syntax", "--no-mbti"]).run()
+  assert_eq(@fs.read_binary("testdata/public/hello.txt").length(), 14)
+  run_ok("moon", ["run", "scripts/check/check_automation.mbtx"])
+  run_ok("moon", ["check", "--target", "native", "--deny-warn", "--no-mbti"])
   // Native resource probes share process/owner budgets; keep test executables
   // sequential while leaving their compilation parallel.
-  @shell.Cmd("moon", [
-    "test", "--target", "native", "--deny-warn", "--warn-list", "-cancellable_defer-deprecated_syntax", "--no-parallelize",
-  ]).run()
-  @shell.Cmd("moon", ["run", "scripts/check/check_io_uring.mbtx"]).run()
-  @shell.Cmd("moon", [
-    "check", "core", "--target", "wasm-gc", "--deny-warn", "--warn-list", "-cancellable_defer-deprecated_syntax", "--no-mbti",
-  ]).run()
-  @shell.Cmd("moon", ["test", "core", "--target", "wasm-gc", "--deny-warn", "--warn-list", "-cancellable_defer-deprecated_syntax"]).run()
-  @shell.Cmd("moon", [
-    "test", "internal/static_plan", "--target", "wasm-gc", "--deny-warn", "--warn-list", "-cancellable_defer-deprecated_syntax",
-  ]).run()
-  @shell.Cmd("moon", [
-    "test", "internal/request_headers", "--target", "wasm-gc", "--deny-warn", "--warn-list", "-cancellable_defer-deprecated_syntax",
-  ]).run()
-  @shell.Cmd("moon", ["run", "scripts/check/check_native_sanitizers.mbtx"]).run()
-  @shell.Cmd("moon", ["run", "scripts/build/build_cli.mbtx"]).run()
-  @shell.Cmd("moon", ["run", "scripts/build/build_cabi.mbtx"]).run()
-  @shell.Cmd("moon", ["run", "scripts/check/check_external_consumers.mbtx"]).run()
-  @shell.Cmd("moon", ["run", "scripts/build/build_node.mbtx"]).run()
-  @shell.Cmd("moon", ["run", "scripts/build/build_framework_examples.mbtx"]).run()
-  @shell.Cmd("moon", ["run", "scripts/check/check_framework_examples.mbtx"]).run()
-  @shell.Cmd("moon", ["run", "scripts/check/check_moonbit_consumer.mbtx"]).run()
+  run_ok("moon", [
+    "test", "--target", "native", "--deny-warn", "--no-parallelize",
+  ])
+  run_ok("moon", ["run", "scripts/check/check_io_uring.mbtx"])
+  run_ok("moon", [
+    "check", "core", "--target", "wasm-gc", "--deny-warn", "--no-mbti",
+  ])
+  run_ok("moon", ["test", "core", "--target", "wasm-gc", "--deny-warn"])
+  run_ok("moon", [
+    "test", "internal/static_plan", "--target", "wasm-gc", "--deny-warn",
+  ])
+  run_ok("moon", [
+    "test", "internal/request_headers", "--target", "wasm-gc", "--deny-warn",
+  ])
+  run_ok("moon", ["run", "scripts/check/check_native_sanitizers.mbtx"])
+  run_ok("moon", ["run", "scripts/build/build_cli.mbtx"])
+  run_ok("moon", ["run", "scripts/build/build_cabi.mbtx"])
+  run_ok("moon", ["run", "scripts/check/check_external_consumers.mbtx"])
+  run_ok("moon", ["run", "scripts/build/build_node.mbtx"])
+  run_ok("moon", ["run", "scripts/build/build_framework_examples.mbtx"])
+  run_ok("moon", ["run", "scripts/check/check_framework_examples.mbtx"])
+  run_ok("moon", ["run", "scripts/check/check_moonbit_consumer.mbtx"])
   println(
     "Platform validation finished. Node 22/24 candidate install and Linux containers remain separate mandatory workflow steps.",
   )

@@ -38,7 +38,7 @@ fn parse_status_line(line : String) -> (Int32, String) {
     0
   }
   let reason = if parts.length() >= 3 {
-    let sb = StringBuilder(size_hint=32)
+    let sb = StringBuilder(capacity=32)
     for i in 2..<parts.length() {
       if i > 2 {
         sb.write_string(" ")
@@ -70,7 +70,7 @@ fn parse_content_length(headers : Map[String, String]) -> Int32 {
 
 ///|
 async fn TcpClient::connect(port : Int32) -> TcpClient {
-  let addr = @socket.Addr::new(0x7F000001, port)
+  let addr = @socket.Addr(@socket.IpAddr::v4(0x7F000001U), port.to_uint16())
   let conn = @socket.Tcp::connect(addr)
   { conn, }
 }
@@ -82,7 +82,7 @@ fn TcpClient::close(self : TcpClient) -> Unit {
 
 ///|
 async fn TcpClient::send_raw(self : TcpClient, raw : String) -> Unit {
-  self.conn.write(raw)
+  self.conn.write(@utf8.encode(raw))
 }
 
 ///|
@@ -90,15 +90,15 @@ async fn TcpClient::read_response(
   self : TcpClient,
   is_head~ : Bool = false,
 ) -> HttpResponse {
-  let status_line = match self.conn.read_until("\r\n") {
-    Some(s) => s
+  let status_line = match self.conn.read_until(b"\r\n") {
+    Some(s) => @utf8.decode_lossy(s)
     None => abort("e2e_client: missing status line")
   }
   let (status, reason) = parse_status_line(status_line)
   let headers : Map[String, String] = Map([])
   for ;; {
-    let line = match self.conn.read_until("\r\n") {
-      Some(s) => s
+    let line = match self.conn.read_until(b"\r\n") {
+      Some(s) => @utf8.decode_lossy(s)
       None => break
     }
     if line.length() == 0 {
@@ -125,7 +125,7 @@ async fn TcpClient::read_response(
 
 ///|
 async fn TcpClient::is_eof(self : TcpClient) -> Bool {
-  match self.conn.read_until("\r\n") {
+  match self.conn.read_until(b"\r\n") {
     Some(_) => false
     None => true
   }

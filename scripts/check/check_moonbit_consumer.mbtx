@@ -1,8 +1,8 @@
 ----
 import {
-  "moonbitlang/async@0.22.7",
-  "moonbitlang/async@0.22.7/fs",
-  "moonbitlang/async@0.22.7/shell",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
   "moonbitlang/core/env",
 }
 ----
@@ -14,10 +14,13 @@ import {
 
 ///|
 async fn main {
-  let manifest = @shell.Cmd("moon", [
-    "run", "scripts/maintenance/gen_version.mbtx", "--consumer", "moon.mod",
-  ]).output()
-  manifest.check()
+  let manifest = @process.run(
+    "moon",
+    ["run", "scripts/maintenance/gen_version.mbtx", "--consumer", "moon.mod"],
+    stdout=Collect,
+    stderr=Collect,
+    accepted_exit_code=code => code == 0,
+  )
   let temp = @env.get_env_var("TEMP").unwrap_or("/tmp")
   let mut serial = 0
   while @fs.exists("\{temp}/http-server-consumer-\{serial}") {
@@ -26,13 +29,18 @@ async fn main {
   let workspace = "\{temp}/http-server-consumer-\{serial}"
   @fs.mkdir(workspace + "/candidate", recursive=true)
   @fs.mkdir(workspace + "/consumer/public", recursive=true)
-  let files = @shell.Cmd("git", [
-    "-c", "core.quotePath=false", "ls-files", "--cached", "--others", "--exclude-standard",
-  ]).output()
-  if files.exit_code() != 0 {
+  let files = @process.run(
+    "git",
+    [
+      "-c", "core.quotePath=false", "ls-files", "--cached", "--others", "--exclude-standard",
+    ],
+    stdout=Collect,
+    stderr=Collect,
+  )
+  if files.exit_code != 0 {
     fail("cannot inventory candidate sources")
   }
-  for line in files.stdout().split("\n") {
+  for line in files.stdout_text().split("\n") {
     let path = line.trim().to_owned()
     if path.has_suffix(".node") ||
       path.has_suffix(".lib") ||
@@ -78,40 +86,62 @@ async fn main {
     if !@fs.exists(parent) {
       @fs.mkdir(parent, recursive=true)
     }
-    @fs.write_file(workspace + "/candidate/" + path, @fs.read_file(path))
+    @fs.write_binary(workspace + "/candidate/" + path, @fs.read_binary(path))
   }
-  @fs.write_file(workspace + "/consumer/moon.mod", manifest.stdout())
+  @fs.write_text(workspace + "/consumer/moon.mod", manifest.stdout_text())
   for file in ["moon.pkg", "main.mbt"] {
-    @fs.write_file(
+    @fs.write_binary(
       workspace + "/consumer/" + file,
-      @fs.read_file("tests/consumers/moonbit/" + file),
+      @fs.read_binary("tests/consumers/moonbit/" + file),
     )
   }
-  @fs.write_file(workspace + "/consumer/public/hello.txt", b"hello consumer\n")
-  @shell.Cmd("moon", ["work", "init", "candidate", "consumer"], cwd=workspace).run()
+  @fs.write_binary(workspace + "/consumer/public/hello.txt", b"hello consumer\n")
+  ignore(
+    @process.run(
+      "moon",
+      ["work", "init", "candidate", "consumer"],
+      cwd=workspace,
+      accepted_exit_code=code => code == 0,
+    ),
+  )
   println("External source candidate: " + workspace)
-  @shell.Cmd(
-    "moon",
-    ["run", ".", "--target", "native", "--deny-warn", "--warn-list", "-cancellable_defer-deprecated_syntax"],
-    cwd=workspace + "/consumer",
-  ).run()
+  ignore(
+    @process.run(
+      "moon",
+      ["run", ".", "--target", "native", "--deny-warn"],
+      cwd=workspace + "/consumer",
+      accepted_exit_code=code => code == 0,
+    ),
+  )
   if !@fs.exists("target/candidate") {
     @fs.mkdir("target/candidate", recursive=true)
   }
-  @shell.Cmd("tar", [
-    "-czf",
-    "target/candidate/moonbit-source.tar.gz",
-    "-C",
-    workspace + "/candidate",
-    ".",
-  ]).run()
-  @shell.Cmd("moon", [
-    "run",
-    "scripts/check/check_licenses.mbtx",
-    "--source",
-    workspace + "/candidate",
-  ]).run()
-  @fs.write_file(
+  ignore(
+    @process.run(
+      "tar",
+      [
+        "-czf",
+        "target/candidate/moonbit-source.tar.gz",
+        "-C",
+        workspace + "/candidate",
+        ".",
+      ],
+      accepted_exit_code=code => code == 0,
+    ),
+  )
+  ignore(
+    @process.run(
+      "moon",
+      [
+        "run",
+        "scripts/check/check_licenses.mbtx",
+        "--source",
+        workspace + "/candidate",
+      ],
+      accepted_exit_code=code => code == 0,
+    ),
+  )
+  @fs.write_text(
     "target/candidate/moonbit-consumer.txt",
     workspace +
     "\nPASS: opened engine, Thin HTTP, Full HTTP; local workspace candidate, not registry publication\n",

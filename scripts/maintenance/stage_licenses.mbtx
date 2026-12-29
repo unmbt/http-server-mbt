@@ -1,8 +1,8 @@
 ----
 import {
-  "moonbitlang/async@0.22.7",
-  "moonbitlang/async@0.22.7/fs",
-  "moonbitlang/async@0.22.7/shell",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
   "moonbitlang/core/env",
 }
 ----
@@ -14,12 +14,23 @@ import {
 ///|
 async fn sha256(path : String, windows : Bool) -> String {
   let result = if windows {
-    @shell.Cmd("certutil", ["-hashfile", path, "SHA256"]).output()
+    @process.run(
+      "certutil",
+      ["-hashfile", path, "SHA256"],
+      stdout=Collect,
+      stderr=Collect,
+      accepted_exit_code=code => code == 0,
+    )
   } else {
-    @shell.Cmd("shasum", ["-a", "256", path]).output()
+    @process.run(
+      "shasum",
+      ["-a", "256", path],
+      stdout=Collect,
+      stderr=Collect,
+      accepted_exit_code=code => code == 0,
+    )
   }
-  result.check()
-  for line in result.stdout().split("\n") {
+  for line in result.stdout_text().split("\n") {
     let token = line
       .trim()
       .to_owned()
@@ -58,10 +69,15 @@ async fn toolchain_root(windows : Bool) -> String {
       return root.replace_all(old="\\", new="/")
     }
   }
-  let located = @shell.Cmd(if windows { "where.exe" } else { "which" }, ["moon"]).output()
-  located.check()
+  let located = @process.run(
+    if windows { "where.exe" } else { "which" },
+    ["moon"],
+    stdout=Collect,
+    stderr=Collect,
+    accepted_exit_code=code => code == 0,
+  )
   let path = located
-    .stdout()
+    .stdout_text()
     .split("\n")
     .next()
     .unwrap()
@@ -89,7 +105,7 @@ async fn stage(destination : String, files : Array[(String, String)]) -> Unit {
     if !@fs.exists(parent) {
       @fs.mkdir(parent, recursive=true)
     }
-    @fs.write_file(destination + "/" + name, content)
+    @fs.write_text(destination + "/" + name, content)
   }
 }
 
@@ -99,17 +115,31 @@ async fn main {
   let os = if windows {
     "Windows"
   } else {
-    let result = @shell.Cmd("uname", ["-s"]).output()
-    result.check()
-    result.stdout().trim().to_owned()
+    let result = @process.run(
+      "uname",
+      ["-s"],
+      stdout=Collect,
+      stderr=Collect,
+      accepted_exit_code=code => code == 0,
+    )
+    result.stdout_text().trim().to_owned()
   }
   let root = toolchain_root(windows)
   let files : Array[(String, String)] = []
   let provenance = StringBuilder()
-  let version = @shell.Cmd("moon", ["version", "--all"]).output()
-  version.check()
+  let version = @process.run(
+    "moon",
+    ["version", "--all"],
+    stdout=Collect,
+    stderr=Collect,
+    accepted_exit_code=code => code == 0,
+  )
   provenance.write_string(
-    "License inputs for this build\nOS: " + os + "\n" + version.stdout() + "\n",
+    "License inputs for this build\nOS: " +
+    os +
+    "\n" +
+    version.stdout_text() +
+    "\n",
   )
   for
     (source, name) in [
@@ -127,13 +157,13 @@ async fn main {
       ("scripts/maintenance/embed_ca.mbtx", "mozilla-source/embed_ca.mbtx"),
       ("tls/mbedtls-4.2.0/LICENSE", "MbedTLS.txt"),
       ("tls/mbedtls-4.2.0/tf-psa-crypto/LICENSE", "TF-PSA-Crypto.txt"),
-      (".mooncakes/moonbitlang/async/LICENSE", "MoonBit-async.txt"),
+      (root + "/lib/core/LICENSE", "MoonBit-async.txt"),
       (root + "/lib/core/LICENSE", "MoonBit-core-LICENSE.txt"),
       (root + "/lib/core/NOTICE", "MoonBit-core-NOTICE.txt"),
       (root + "/lib/core/moon.mod", "MoonBit-core-version.txt"),
       ("docs/container-provenance.md", "container-provenance.md"),
     ] {
-    let content = @fs.read_file(source).text()
+    let content = @fs.read_text(source)
     if content.trim() == "" {
       fail("Empty license input: " + source)
     }
@@ -144,7 +174,7 @@ async fn main {
   for name in ["runtime.c", "env.c", "utf.c", "sync_io.c", "backtrace.c"] {
     let path = root + "/lib/runtime/" + name
     runtime.write_string(
-      name + "\n" + initial_comment(@fs.read_file(path).text()) + "\n",
+      name + "\n" + initial_comment(@fs.read_text(path)) + "\n",
     )
     provenance.write_string(
       "runtime/" + name + " SHA256 " + sha256(path, windows) + "\n",
@@ -154,7 +184,7 @@ async fn main {
   files.push(
     (
       "libbacktrace-BSD.txt",
-      initial_comment(@fs.read_file(root + "/include/backtrace.h").text()),
+      initial_comment(@fs.read_text(root + "/include/backtrace.h")),
     ),
   )
   for object in ["libmoonbitrun.o", "simdutf.o", "moonbit_simdutf.o"] {
@@ -174,11 +204,16 @@ async fn main {
   )
   if os == "Linux" {
     let musl = "/usr/share/doc/musl/copyright"
-    files.push(("musl-copyright.txt", @fs.read_file(musl).text()))
-    let packages = @shell.Cmd("dpkg-query", ["-W", "musl", "musl-dev"]).output()
-    packages.check()
+    files.push(("musl-copyright.txt", @fs.read_text(musl)))
+    let packages = @process.run(
+      "dpkg-query",
+      ["-W", "musl", "musl-dev"],
+      stdout=Collect,
+      stderr=Collect,
+      accepted_exit_code=code => code == 0,
+    )
     provenance.write_string(
-      packages.stdout() +
+      packages.stdout_text() +
       "musl copyright SHA256 " +
       sha256(musl, windows) +
       "\n",
@@ -208,7 +243,7 @@ async fn main {
     }
     for
       pkg in ["http-server", "win32-x64-msvc", "linux-x64-gnu", "darwin-arm64"] {
-      @fs.write_file("npm/" + pkg + "/LICENSE", @fs.read_file("LICENSE"))
+      @fs.write_binary("npm/" + pkg + "/LICENSE", @fs.read_binary("LICENSE"))
     }
   }
   println("Staged third-party licenses and MPL source (" + os + ")")
@@ -238,7 +273,7 @@ test "N-18 runtime notice extraction rejects missing or malformed attribution" {
 ///|
 async test "N-18 staging creates a new nested bundle and is repeatable" {
   let root = @fs.tmpdir(prefix="hs-license-stage-")
-  defer (@fs.rmdir(root, recursive=true) catch { _ => () })
+  defer (@fs.remove(root, recursive=true) catch { _ => () })
   let destination = root + "/new/licenses"
   let files = [
     ("notice.txt", "copyright\n"),
@@ -247,6 +282,6 @@ async test "N-18 staging creates a new nested bundle and is repeatable" {
   stage(destination, files)
   stage(destination, files)
   for (name, content) in files {
-    assert_eq(@fs.read_file(destination + "/" + name).text(), content)
+    assert_eq(@fs.read_text(destination + "/" + name), content)
   }
 }

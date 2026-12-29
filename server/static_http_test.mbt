@@ -125,7 +125,7 @@ async test "server multi-chunk TransmitFile large file" {
   let test_bytes = Bytes::makei(file_size, fn(i) {
     ((i * 31 + 7) % 251).to_byte()
   })
-  @fs.write_file(large_path, test_bytes)
+  @fs.write_binary(large_path, test_bytes)
   defer (@fs.remove(large_path) catch { _ => () })
 
   @server.with_server_at(config, 0, async fn(server) {
@@ -203,10 +203,10 @@ async test "server client disconnect and cancellation handling" {
     let port = server.port()
 
     // 1. Client connects, sends request, reads partial bytes and abruptly closes socket
-    let addr = @socket.Addr::new(0x7F000001, port)
+    let addr = @socket.Addr(@socket.IpAddr::v4(0x7F000001U), port.to_uint16())
     let conn = @socket.Tcp::connect(addr)
     conn.write(
-      "GET /hello.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+      b"GET /hello.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
     )
     // Read only 5 bytes, then drop/close connection
     let _partial = conn.read_exactly(5)
@@ -227,7 +227,10 @@ async test "transmit_file parameter validation error handling" {
   let config = @core.Config::default("testdata/public")
   @server.with_server_at(config, 0, async fn(server) {
     defer server.stop()
-    let addr = @socket.Addr::new(0x7F000001, server.port())
+    let addr = @socket.Addr(
+      @socket.IpAddr::v4(0x7F000001U),
+      server.port().to_uint16(),
+    )
     let conn = @socket.Tcp::connect(addr)
     defer conn.close()
 

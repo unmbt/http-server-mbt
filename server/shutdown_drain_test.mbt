@@ -43,8 +43,8 @@ fn m5_parse_int(s : StringView) -> Int32? {
 async fn m5_read_headers(conn : @socket.Tcp) -> Map[String, String] {
   let headers : Map[String, String] = Map([])
   for ;; {
-    let line = match conn.read_until("\r\n") {
-      Some(s) => s
+    let line = match conn.read_until(b"\r\n") {
+      Some(s) => @utf8.decode_lossy(s)
       None => break
     }
     if line.length() == 0 {
@@ -67,12 +67,12 @@ async fn m5_simple_request(
   port : Int32,
   raw_req : String,
 ) -> (Int32, Map[String, String], Bytes) {
-  let addr = @socket.Addr::new(0x7F000001, port)
+  let addr = @socket.Addr(@socket.IpAddr::v4(0x7F000001U), port.to_uint16())
   let conn = @socket.Tcp::connect(addr)
   defer conn.close()
-  conn.write(raw_req)
-  let status_line = match conn.read_until("\r\n") {
-    Some(s) => s
+  conn.write(@utf8.encode(raw_req))
+  let status_line = match conn.read_until(b"\r\n") {
+    Some(s) => @utf8.decode_lossy(s)
     None => abort("m5_simple_request: missing status line")
   }
   let status = m5_parse_status(status_line)
@@ -96,7 +96,7 @@ async test "shutdown drain: in-flight request drains cleanly on stop_and_drain" 
   let test_bytes = Bytes::makei(file_size, fn(i) {
     ((i * 31 + 7) % 256).to_byte()
   })
-  @fs.write_file(test_file, test_bytes)
+  @fs.write_binary(test_file, test_bytes)
   defer (@fs.remove(test_file) catch { _ => () })
 
   @server.with_server_at(config, 0, async fn(server) {
@@ -111,14 +111,17 @@ async test "shutdown drain: in-flight request drains cleanly on stop_and_drain" 
       // Spawn client
       let _ = group.spawn(allow_failure=false, () => {
         try {
-          let addr = @socket.Addr::new(0x7F000001, port)
+          let addr = @socket.Addr(
+            @socket.IpAddr::v4(0x7F000001U),
+            port.to_uint16(),
+          )
           let conn = @socket.Tcp::connect(addr)
           defer conn.close()
           conn.write(
-            "GET /m5_drain_8m.dat HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+            b"GET /m5_drain_8m.dat HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
           )
-          let status_line = match conn.read_until("\r\n") {
-            Some(s) => s
+          let status_line = match conn.read_until(b"\r\n") {
+            Some(s) => @utf8.decode_lossy(s)
             None => abort("no status line")
           }
           client_status.val = m5_parse_status(status_line)
@@ -195,14 +198,19 @@ async test "shutdown drain: multiple concurrent in-flight requests drain cleanly
         let _ = group.spawn(allow_failure=false, () => {
           started_clients.val += 1
           let path = if i % 2 == 0 { "/hello.txt" } else { "/index.html" }
-          let addr = @socket.Addr::new(0x7F000001, port)
+          let addr = @socket.Addr(
+            @socket.IpAddr::v4(0x7F000001U),
+            port.to_uint16(),
+          )
           let conn = @socket.Tcp::connect(addr)
           defer conn.close()
           conn.write(
-            "GET \{path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+            @utf8.encode(
+              "GET \{path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+            ),
           )
-          let status_line = match conn.read_until("\r\n") {
-            Some(s) => s
+          let status_line = match conn.read_until(b"\r\n") {
+            Some(s) => @utf8.decode_lossy(s)
             None => abort("concurrent client missing status line")
           }
           let status = m5_parse_status(status_line)
@@ -249,12 +257,15 @@ async test "shutdown drain: stop_and_drain timeout enforcement prevents permanen
       let client_conn_ref : Ref[@socket.Tcp?] = Ref(None)
       let client_done = Ref(false)
       let _ = group.spawn(allow_failure=true, () => {
-        let addr = @socket.Addr::new(0x7F000001, port)
+        let addr = @socket.Addr(
+          @socket.IpAddr::v4(0x7F000001U),
+          port.to_uint16(),
+        )
         let conn = @socket.Tcp::connect(addr)
         defer conn.close()
         client_conn_ref.val = Some(conn)
         conn.write(
-          "GET /hello.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+          b"GET /hello.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
         )
         // Keep connection open without reading until stop_and_drain finishes or timeout
         let mut w = 0

@@ -30,7 +30,10 @@ pub impl @server.UpstreamConnector for TlsUpstreamConnector with fn connect(
   self,
   target,
 ) {
-  let tcp = @socket.Tcp::connect_to_host(target.host(), port=target.port())
+  let tcp = @socket.Tcp::connect_to_host(
+    target.host(),
+    port=target.port().to_uint16(),
+  )
   errdefer tcp.close()
   if target.scheme() == "https" {
     let tls_conn = self.tls_acceptor.connect(
@@ -97,13 +100,13 @@ pub async fn build_tls_acceptor(
     Some(p) => p
     None => ""
   }
-  let cert = @fs.read_file(cert_path).binary() catch {
+  let cert = @fs.read_binary(cert_path) catch {
     err =>
       raise @core.ConfigError::InvalidTls(
         "cannot read cert_file \{cert_path}: \{err}",
       )
   }
-  let key = @fs.read_file(key_path).binary() catch {
+  let key = @fs.read_binary(key_path) catch {
     err =>
       raise @core.ConfigError::InvalidTls(
         "cannot read key_file \{key_path}: \{err}",
@@ -163,7 +166,7 @@ pub async fn build_upstream_connector(
 ) -> &@server.UpstreamConnector raise @core.ConfigError {
   let ca = match config.ca_file {
     Some(path) =>
-      @fs.read_file(path).binary() catch {
+      @fs.read_binary(path) catch {
         err =>
           raise @core.ConfigError::InvalidTls(
             "cannot read ca_file \{path}: \{err}",

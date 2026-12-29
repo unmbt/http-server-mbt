@@ -1,11 +1,17 @@
 import {
   "unmbt/http-server-mbt/internal/native",
-  "unmbt/http-server-mbt/internal/framing",
+  "unmbt/http-server-mbt/internal/http_loop",
   "unmbt/http-server-mbt" @root,
   "unmbt/http-server-mbt/core",
-  "moonbitlang/async",
-  "moonbitlang/async/socket",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/socket",
 }
+
+import {
+  "moonbitlang/core/encoding/utf8",
+} for "test"
+
+pkgtype(kind: "library")
 
 options(
   link: {

@@ -1,11 +1,12 @@
 import {
   "unmbt/http-server-mbt/core",
-  "moonbitlang/async",
-  "moonbitlang/async/stdio",
-  "moonbitlang/async/fs",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/stdio",
+  "moonbitlang/core/async/fs",
   "moonbitlang/core/env",
-  "moonbitlang/core/argparse",
+  "unmbt/cac",
   "moonbitlang/core/encoding/utf8",
+  "moonbitlang/core/string",
 }
 
 rule(
@@ -18,6 +19,8 @@ dev_build(
   input: "../../moon.mod",
   output: "generated_version.mbt",
 )
+
+pkgtype(kind: "library")
 
 options(
   "native-stub": [ "local_ips.c", "tty.c" ],

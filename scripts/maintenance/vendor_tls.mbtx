@@ -1,8 +1,8 @@
 ----
 import {
-  "moonbitlang/async@0.22.7",
-  "moonbitlang/async@0.22.7/fs",
-  "moonbitlang/async@0.22.7/shell",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
   "moonbitlang/core/env",
 }
 ----
@@ -37,7 +37,7 @@ const EXTRACT_ROOT : String = "mbedtls-\{MBEDTLS_VERSION}"
 ///|
 /// Managed override block appended to include/mbedtls/mbedtls_config.h.
 /// Rationale (design D-08):
-/// - MBEDTLS_NET_C: socket syscalls stay in MoonBit (moonbitlang/async event
+/// - MBEDTLS_NET_C: socket syscalls stay in MoonBit (moonbitlang/core/async event
 ///   loop); TLS uses a custom BIO, no ws2_32/POSIX socket dependency.
 /// - MBEDTLS_TIMING_C: no DTLS/timing anti-DoS; the event loop owns time.
 /// - MBEDTLS_FS_IO: file IO stays in MoonBit (async/fs); cert/key parsing is
@@ -155,17 +155,15 @@ async fn main {
       let tmp = @fs.tmpdir(prefix="mbedtls-vendor-")
       let path = tmp + "/mbedtls-\{MBEDTLS_VERSION}.tar.bz2"
       println("vendor_tls: downloading \{TARBALL_URL}")
-      @shell.Cmd("curl", [
-        "-L",
-        "--fail",
-        "--retry",
-        "3",
-        "-o",
-        path,
-        TARBALL_URL,
-      ])
-      .output()
-      .check()
+      ignore(
+        @process.run(
+          "curl",
+          ["-L", "--fail", "--retry", "3", "-o", path, TARBALL_URL],
+          stdout=Collect,
+          stderr=Collect,
+          accepted_exit_code=code => code == 0,
+        ),
+      )
       path
     }
   }
@@ -176,7 +174,15 @@ async fn main {
   println("vendor_tls: sha256 verified (\{TARBALL_SHA256})")
 
   let work = @fs.tmpdir(prefix="mbedtls-extract-")
-  @shell.Cmd("tar", ["-xjf", tarball, "-C", work]).output().check()
+  ignore(
+    @process.run(
+      "tar",
+      ["-xjf", tarball, "-C", work],
+      stdout=Collect,
+      stderr=Collect,
+      accepted_exit_code=code => code == 0,
+    ),
+  )
   let src_root = work + "/" + EXTRACT_ROOT
   guard @fs.exists(src_root + "/library") else {
     abort("vendor_tls: unexpected tarball layout under \{src_root}")
@@ -184,7 +190,7 @@ async fn main {
 
   let dst_root = "tls/" + EXTRACT_ROOT
   if @fs.exists(dst_root) {
-    @fs.rmdir(dst_root, recursive=true)
+    @fs.remove(dst_root, recursive=true)
   }
   @fs.mkdir(dst_root, recursive=true)
   let mut copied = 0
@@ -194,9 +200,9 @@ async fn main {
   }
   for entry in license_files {
     let (src, dst) = entry
-    @fs.write_file(
+    @fs.write_binary(
       dst_root + "/" + dst,
-      @fs.read_file(src_root + "/" + src).binary(),
+      @fs.read_binary(src_root + "/" + src),
     )
     copied += 1
   }
@@ -220,22 +226,37 @@ async fn verify_sha256(path : String) -> Unit {
   let actual = if is_windows() {
     // certutil reports the digest as a standalone line of its output.
     let out = {
-      let res = @shell.Cmd("certutil", ["-hashfile", path, "SHA256"]).output()
-      res.check()
-      res.stdout()
+      let res = @process.run(
+        "certutil",
+        ["-hashfile", path, "SHA256"],
+        stdout=Collect,
+        stderr=Collect,
+        accepted_exit_code=code => code == 0,
+      )
+      res.stdout_text()
     }
     match extract_hex64(out) {
       Some(hex) => hex
       None => abort("vendor_tls: cannot parse certutil hash output")
     }
   } else {
-    let sha256sum = @shell.Cmd("sha256sum", [path]).output()
-    let out = if sha256sum.exit_code() == 0 {
-      sha256sum.stdout()
+    let sha256sum = @process.run(
+      "sha256sum",
+      [path],
+      stdout=Collect,
+      stderr=Collect,
+    )
+    let out = if sha256sum.exit_code == 0 {
+      sha256sum.stdout_text()
     } else {
-      let shasum = @shell.Cmd("shasum", ["-a", "256", path]).output()
-      if shasum.exit_code() == 0 {
-        shasum.stdout()
+      let shasum = @process.run(
+        "shasum",
+        ["-a", "256", path],
+        stdout=Collect,
+        stderr=Collect,
+      )
+      if shasum.exit_code == 0 {
+        shasum.stdout_text()
       } else {
         abort("vendor_tls: no sha256sum/shasum available on PATH")
       }
@@ -306,7 +327,7 @@ async fn copy_tree_inner(
           let rel = path[root.length():].to_owned()
           let target = dst_root + rel
           mkdir_parent(target)
-          @fs.write_file(target, @fs.read_file(path).binary())
+          @fs.write_binary(target, @fs.read_binary(path))
           count.val += 1
         }
       _ => ()
@@ -340,10 +361,10 @@ async fn mkdir_parent(path : String) -> Unit {
 /// Replace (or append) the managed override block and strip non-ASCII
 /// characters (they only ever appear in comments; MSVC C4819 otherwise).
 async fn transform_config(path : String) -> Unit {
-  let raw = @fs.read_file(path).text() catch {
+  let raw = @fs.read_text(path) catch {
     err => abort("vendor_tls: cannot read \{path}: \{err}")
   }
-  let cleaned = StringBuilder(size_hint=raw.length())
+  let cleaned = StringBuilder(capacity=raw.length())
   for ch in raw {
     if ch.to_int() < 0x80 {
       cleaned.write_char(ch)
@@ -366,7 +387,7 @@ async fn transform_config(path : String) -> Unit {
   }
   let trimmed = base.trim().to_owned()
   let updated = trimmed + "\n\n" + MBEDTLS_CONFIG_OVERRIDES
-  @fs.write_file(path, updated)
+  @fs.write_text(path, updated)
 }
 
 ///|
@@ -418,15 +439,15 @@ async fn regenerate_moon_pkg() -> Unit {
     }
     sources[j + 1] = key
   }
-  let buf = StringBuilder(size_hint=8192)
+  let buf = StringBuilder(capacity=8192)
   buf.write_string("import {\n")
-  buf.write_string("  \"moonbitlang/async\",\n")
-  buf.write_string("  \"moonbitlang/async/io\",\n")
+  buf.write_string("  \"moonbitlang/core/async\",\n")
+  buf.write_string("  \"moonbitlang/core/async/io\",\n")
   buf.write_string("  \"moonbitlang/core/cmp\",\n")
   buf.write_string("  \"moonbitlang/core/encoding/utf8\",\n")
   buf.write_string("}\n")
   buf.write_string(
-    "import {\n  \"moonbitlang/async\",\n  \"moonbitlang/async/fs\",\n  \"moonbitlang/async/io\",\n  \"moonbitlang/async/socket\",\n} for \"test\"\n",
+    "import {\n  \"moonbitlang/core/async\",\n  \"moonbitlang/core/async/fs\",\n  \"moonbitlang/core/async/io\",\n  \"moonbitlang/core/async/socket\",\n} for \"test\"\n",
   )
   buf.write_string(
     "// TLS package backed by vendored Mbed TLS \{MBEDTLS_VERSION} + TF-PSA-Crypto 1.2.0.\n",
@@ -434,6 +455,7 @@ async fn regenerate_moon_pkg() -> Unit {
   buf.write_string(
     "// Generated by scripts/maintenance/vendor_tls.mbtx - do not edit by hand.\n",
   )
+  buf.write_string("pkgtype(kind: \"library\")\n\n")
   buf.write_string("options(\n  \"native-stub\": [\n")
   for src in sources {
     buf.write_string("    \"\{src}\",\n")
@@ -445,6 +467,6 @@ async fn regenerate_moon_pkg() -> Unit {
   )
   buf.write_string("  targets: { \"*.mbt\": [ \"native\" ] },\n")
   buf.write_string(")\n")
-  @fs.write_file("tls/moon.pkg", buf.to_string())
+  @fs.write_text("tls/moon.pkg", buf.to_string())
   println("vendor_tls: tls/moon.pkg lists \{sources.length() + 1} stub files")
 }

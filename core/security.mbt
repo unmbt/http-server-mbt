@@ -9,30 +9,6 @@ pub(all) suberror PathError {
 }
 
 ///|
-fn find_char_str(s : String, c : Char) -> Int32? {
-  let len = s.length()
-  let target = c.to_int()
-  for i = 0; i < len; i = i + 1 {
-    if s[i].to_int() == target {
-      return Some(i)
-    }
-  }
-  None
-}
-
-///|
-fn find_char_view(s : StringView, c : Char) -> Int32? {
-  let len = s.length()
-  let target = c.to_int()
-  for i = 0; i < len; i = i + 1 {
-    if s[i].to_int() == target {
-      return Some(i)
-    }
-  }
-  None
-}
-
-///|
 /// Validate a user supplied root-relative path.
 /// Cleanly permits "" (representing the root directory itself).
 pub fn validate_relative_path(path : String) -> Bool {
@@ -48,7 +24,7 @@ pub fn validate_relative_path(path : String) -> Bool {
       return false
     }
     // Reject Windows Alternate Data Streams (ADS) and drive colon
-    if find_char_view(part, ':') is Some(_) {
+    if part.find(":") is Some(_) {
       return false
     }
     // Reject Windows reserved device names
@@ -62,7 +38,7 @@ pub fn validate_relative_path(path : String) -> Bool {
 ///|
 /// Check if a path component is a Windows reserved device name.
 fn is_windows_reserved_name(part : StringView) -> Bool {
-  let dot_idx = find_char_view(part, '.')
+  let dot_idx = part.find(".")
   let base = match dot_idx {
     Some(idx) => part[:idx]
     None => part
@@ -136,113 +112,10 @@ fn is_hex_digit(code : Int32) -> Bool {
 }
 
 ///|
-fn hex_val(code : Int32) -> Int32 {
-  if code >= '0'.to_int() && code <= '9'.to_int() {
-    code - '0'.to_int()
-  } else if code >= 'a'.to_int() && code <= 'f'.to_int() {
-    code - 'a'.to_int() + 10
-  } else {
-    code - 'A'.to_int() + 10
-  }
-}
-
-///|
-/// Decode raw UTF-8 byte stream into a MoonBit String.
-fn decode_utf8_bytes(bytes : Array[Int32]) -> String? {
-  let buf = StringBuilder()
-  let len = bytes.length()
-  let mut i = 0
-  while i < len {
-    let b0 = bytes[i]
-    if b0 < 0x80 {
-      buf.write_char(Int32::unsafe_to_char(b0))
-      i = i + 1
-    } else if b0 >= 0xC2 && b0 <= 0xDF {
-      if i + 1 >= len {
-        return None
-      }
-      let b1 = bytes[i + 1]
-      if (b1 & 0xC0) != 0x80 {
-        return None
-      }
-      let cp = ((b0 & 0x1F) << 6) | (b1 & 0x3F)
-      buf.write_char(Int32::unsafe_to_char(cp))
-      i = i + 2
-    } else if b0 >= 0xE0 && b0 <= 0xEF {
-      if i + 2 >= len {
-        return None
-      }
-      let b1 = bytes[i + 1]
-      let b2 = bytes[i + 2]
-      if (b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 {
-        return None
-      }
-      let cp = ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F)
-      buf.write_char(Int32::unsafe_to_char(cp))
-      i = i + 3
-    } else if b0 >= 0xF0 && b0 <= 0xF4 {
-      if i + 3 >= len {
-        return None
-      }
-      let b1 = bytes[i + 1]
-      let b2 = bytes[i + 2]
-      let b3 = bytes[i + 3]
-      if (b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 || (b3 & 0xC0) != 0x80 {
-        return None
-      }
-      let cp = ((b0 & 0x07) << 18) |
-        ((b1 & 0x3F) << 12) |
-        ((b2 & 0x3F) << 6) |
-        (b3 & 0x3F)
-      buf.write_char(Int32::unsafe_to_char(cp))
-      i = i + 4
-    } else {
-      return None
-    }
-  }
-  Some(buf.to_string())
-}
-
-///|
 /// Percent-decode a string or slice exactly once, decoding UTF-8 byte sequences.
 pub fn decode_percent(value : StringView) -> String raise PathError {
-  let len = value.length()
-  let bytes : Array[Int32] = []
-  let mut i = 0
-  while i < len {
-    if value[i].to_int() == '%'.to_int() {
-      if i + 2 >= len ||
-        !is_hex_digit(value[i + 1].to_int()) ||
-        !is_hex_digit(value[i + 2].to_int()) {
-        raise PathError::MalformedUri("malformed percent escape")
-      }
-      let code = (hex_val(value[i + 1].to_int()) << 4) |
-        hex_val(value[i + 2].to_int())
-      bytes.push(code)
-      i = i + 3
-    } else {
-      let cp = value[i].to_int()
-      if cp < 0x80 {
-        bytes.push(cp)
-      } else if cp <= 0x7FF {
-        bytes.push(0xC0 | (cp >> 6))
-        bytes.push(0x80 | (cp & 0x3F))
-      } else if cp <= 0xFFFF {
-        bytes.push(0xE0 | (cp >> 12))
-        bytes.push(0x80 | ((cp >> 6) & 0x3F))
-        bytes.push(0x80 | (cp & 0x3F))
-      } else {
-        bytes.push(0xF0 | (cp >> 18))
-        bytes.push(0x80 | ((cp >> 12) & 0x3F))
-        bytes.push(0x80 | ((cp >> 6) & 0x3F))
-        bytes.push(0x80 | (cp & 0x3F))
-      }
-      i = i + 1
-    }
-  }
-  match decode_utf8_bytes(bytes) {
-    Some(s) => s
-    None => raise PathError::MalformedUri("invalid UTF-8 in percent escape")
+  @percent.decode(value) catch {
+    _ => raise PathError::MalformedUri("malformed percent escape")
   }
 }
 
@@ -310,16 +183,16 @@ pub fn resolve_path(
 
 ///|
 /// Constant-time string comparison preventing timing side-channel attacks.
-/// Loop duration depends strictly on `expected.length()`.
+/// Loop duration depends strictly on `expected` UTF-8 byte length.
 pub fn crypto_equals(expected : String, actual : String) -> Bool {
-  let exp_len = expected.length()
-  let act_len = actual.length()
+  let exp_bytes = @utf8.encode(expected)
+  let act_bytes = @utf8.encode(actual)
+  let exp_len = exp_bytes.length()
+  let act_len = act_bytes.length()
   let mut diff = exp_len ^ act_len
-  let exp_chars = expected.to_array()
-  let act_chars = actual.to_array()
   for i = 0; i < exp_len; i = i + 1 {
-    let act_char = if i < act_len { act_chars[i].to_int() } else { 0 }
-    diff = diff | (exp_chars[i].to_int() ^ act_char)
+    let act_byte = if i < act_len { act_bytes[i].to_int() } else { 0 }
+    diff = diff | (exp_bytes[i].to_int() ^ act_byte)
   }
   diff == 0
 }
@@ -327,42 +200,11 @@ pub fn crypto_equals(expected : String, actual : String) -> Bool {
 ///|
 /// Decode Base64 string to a UTF-8 string. Pure, portable implementation.
 pub fn base64_decode_string(input : StringView) -> String? {
-  let bytes : Array[Int32] = []
-  let mut val = 0
-  let mut valb = -8
-  for c in input {
-    let d = base64_char_value(c)
-    if d == -1 {
-      if c == '=' || c == ' ' || c == '\r' || c == '\n' || c == '\t' {
-        continue
-      }
-      return None
-    }
-    val = (val << 6) | d
-    valb = valb + 6
-    if valb >= 0 {
-      let byte_val = (val >> valb) & 0xFF
-      bytes.push(byte_val)
-      valb = valb - 8
-    }
+  let bytes = @base64.decode(input, ignore_whitespace=true) catch {
+    _ => return None
   }
-  decode_utf8_bytes(bytes)
-}
-
-///|
-fn base64_char_value(c : Char) -> Int32 {
-  if c >= 'A' && c <= 'Z' {
-    c.to_int() - 'A'.to_int()
-  } else if c >= 'a' && c <= 'z' {
-    c.to_int() - 'a'.to_int() + 26
-  } else if c >= '0' && c <= '9' {
-    c.to_int() - '0'.to_int() + 52
-  } else if c == '+' {
-    62
-  } else if c == '/' {
-    63
-  } else {
-    -1
+  Some(@utf8.decode(bytes)) catch {
+    _ => None
   }
 }
 
@@ -376,7 +218,7 @@ pub fn parse_basic_auth_header(header : String) -> (String, String)? {
   let encoded = trimmed[6:].trim()
   match base64_decode_string(encoded) {
     Some(decoded) => {
-      let colon_idx = match find_char_str(decoded, ':') {
+      let colon_idx = match decoded.find(":") {
         Some(pos) => pos
         None => return None
       }
@@ -420,12 +262,12 @@ pub fn verify_basic_auth(header : String?, expected : (String, String)) -> Bool 
 pub fn extract_hostname(host_value : String) -> String {
   let trimmed = host_value.trim()
   if trimmed.has_prefix("[") {
-    match find_char_view(trimmed, ']') {
+    match trimmed.find("]") {
       Some(pos) => trimmed[:pos + 1].to_owned()
       None => trimmed.to_owned()
     }
   } else {
-    match find_char_view(trimmed, ':') {
+    match trimmed.find(":") {
       Some(pos) => trimmed[:pos].to_owned()
       None => trimmed.to_owned()
     }
@@ -556,6 +398,9 @@ pub fn find_header_case_insensitive(
   name : String,
 ) -> String? {
   let target = name.to_lower()
+  if headers.get(target) is Some(v) {
+    return Some(v)
+  }
   for k, v in headers {
     if k.to_lower() == target {
       return Some(v)

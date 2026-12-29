@@ -42,7 +42,7 @@ async fn proxy_targets_include_https(config : @core.Config) -> Bool {
     Some(value) => {
       let is_file = @fs.exists(value) catch { _ => false }
       let content = if is_file {
-        @fs.read_file(value).text() catch {
+        @fs.read_text(value) catch {
           _ => value
         }
       } else {

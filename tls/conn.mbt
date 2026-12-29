@@ -1,21 +1,21 @@
 // TLS connection transport: bridges the MbedTLS connection object to the
-// moonbitlang/async I/O world. The connection owns two bounded ciphertext
+// moonbitlang/core/async I/O world. The connection owns two bounded ciphertext
 // rings inside the C bridge; ciphertext moves between those rings and the
 // underlying socket through this transport, with WANT_READ/WANT_WRITE mapped
 // to async waits (D-05 bounded-buffer path).
 
 ///|
 /// A TLS connection over an existing transport (e.g. a TCP connection).
-/// Implements `@io.Reader` and `@io.Writer`, so it can feed the HTTP layer.
+/// Implements `@io.BinaryReader` and `@io.BinaryWriter`, so it can feed the HTTP layer.
 /// Owned by the acceptor side of the connection loop; `close` releases the
 /// underlying MbedTLS state (a GC finalizer is registered as a backstop).
-#warnings("-alert_internal")
 pub struct TlsConn {
   handle : Int64
   obj : ConnObj
-  reader : &@io.Reader
-  writer : &@io.Writer
-  rb : @io.ReaderBuffer
+  reader : &@io.BinaryReader
+  writer : &@io.BinaryWriter
+  reader_ctrl : @io.BinaryReaderController
+  writer_ctrl : @io.BinaryWriterController
   in_scratch : FixedArray[Byte]
   out_scratch : FixedArray[Byte]
   input_gate : @async.Mutex
@@ -30,15 +30,11 @@ const RECORD_CAP : Int32 = 16384
 const DRAIN_CAP : Int32 = 16384 + 512
 
 ///|
-/// ReaderBuffer and its constructor are marked internal by moonbitlang/async,
-/// but implementing the `@io.Reader` trait requires them; the marker is
-/// warning-level and the usage below only wraps an always-empty cache buffer.
-#warnings("-alert_internal")
 fn TlsConn::create(
   acceptor_handle : Int64,
   hostname : Bytes,
-  reader : &@io.Reader,
-  writer : &@io.Writer,
+  reader : &@io.BinaryReader,
+  writer : &@io.BinaryWriter,
 ) -> TlsConn raise TlsError {
   let hostname_len = if hostname.length() == 0 {
     0
@@ -54,7 +50,8 @@ fn TlsConn::create(
     obj: tls_conn_wrap_c(handle),
     reader,
     writer,
-    rb: @io.ReaderBuffer::new(),
+    reader_ctrl: @io.BinaryReaderController(),
+    writer_ctrl: @io.BinaryWriterController(),
     in_scratch: FixedArray::make(RECORD_CAP, b'\x00'),
     out_scratch: FixedArray::make(DRAIN_CAP, b'\x00'),
     input_gate: @async.Mutex(),
@@ -67,8 +64,8 @@ fn TlsConn::create(
 /// Server-side handshake for an accepted transport.
 pub async fn TlsAcceptor::accept(
   self : TlsAcceptor,
-  reader~ : &@io.Reader,
-  writer~ : &@io.Writer,
+  reader~ : &@io.BinaryReader,
+  writer~ : &@io.BinaryWriter,
 ) -> TlsConn {
   let conn = TlsConn::create(self.handle, b"", reader, writer)
   errdefer conn.close()
@@ -82,8 +79,8 @@ pub async fn TlsAcceptor::accept(
 pub async fn TlsAcceptor::connect(
   self : TlsAcceptor,
   hostname : String,
-  reader~ : &@io.Reader,
-  writer~ : &@io.Writer,
+  reader~ : &@io.BinaryReader,
+  writer~ : &@io.BinaryWriter,
 ) -> TlsConn {
   let conn = TlsConn::create(
     self.handle,
@@ -143,7 +140,7 @@ async fn TlsConn::feed_input(self : TlsConn) -> Bool {
   let space = tls_in_space_c(self.handle)
   guard space > 0 else { return true }
   let cap = @cmp.minimum(space, self.in_scratch.length())
-  let n = self.reader.read(self.in_scratch, offset=0, max_len=cap)
+  let n = self.reader.read_into(self.in_scratch.mut_view(start=0, end=cap))
   guard !self.closed else { raise TlsUnexpectedEof }
   if n <= 0 {
     return false
@@ -221,13 +218,20 @@ pub fn tls_conn_count() -> Int32 {
 }
 
 ///|
-#warnings("-alert_internal")
-pub impl @io.Reader for TlsConn with fn _get_internal_buffer(self) {
-  self.rb
+pub impl @io.BinaryReader for TlsConn
+
+///|
+impl @io.BinaryReaderImpl for TlsConn with fn name(_self) {
+  "tls.TlsConn"
 }
 
 ///|
-pub impl @io.Reader for TlsConn with fn _direct_read(
+impl @io.BinaryReaderImpl for TlsConn with fn get_controller(self) {
+  self.reader_ctrl
+}
+
+///|
+impl @io.BinaryReaderImpl for TlsConn with fn raw_read_impl(
   self,
   buf,
   offset~,
@@ -263,7 +267,25 @@ pub impl @io.Reader for TlsConn with fn _direct_read(
 }
 
 ///|
-pub impl @io.Writer for TlsConn with fn write_once(self, buf, offset~, len~) {
+pub impl @io.BinaryWriter for TlsConn
+
+///|
+impl @io.BinaryWriterImpl for TlsConn with fn name(_self) {
+  "tls.TlsConn"
+}
+
+///|
+impl @io.BinaryWriterImpl for TlsConn with fn get_controller(self) {
+  self.writer_ctrl
+}
+
+///|
+impl @io.BinaryWriterImpl for TlsConn with fn raw_write_impl(
+  self,
+  buf,
+  offset~,
+  len~,
+) {
   guard !self.closed else { raise TlsUnexpectedEof }
   if len <= 0 {
     return 0
@@ -285,20 +307,32 @@ pub impl @io.Writer for TlsConn with fn write_once(self, buf, offset~, len~) {
 }
 
 ///|
-pub extend TlsConn with @moonbitlang/async/io.Reader::{
-  read,
-  read_some,
-  _direct_read,
-  drop,
-  read_all,
-  read_until,
-  read_exactly,
-  _get_internal_buffer,
+impl @io.BinaryWriterImpl for TlsConn with fn flush_partial_data(self) {
+  if !self.closed {
+    self.drain_output()
+    self.writer.flush_partial_data()
+  }
 }
 
 ///|
-pub extend TlsConn with @moonbitlang/async/io.Writer::{
-  write_once,
+pub extend TlsConn with @io.BinaryReader::{
+  read_into,
+  read,
+  read_at_least,
+  peek,
+  peek_at_least,
+  read_exactly,
+  drop_exactly,
+  peek_exactly,
+  read_all,
+  drop_all,
+  read_until,
+  peek_until,
+}
+
+///|
+pub extend TlsConn with @io.BinaryWriter::{
   write,
   write_reader,
+  flush_partial_data,
 }

@@ -565,7 +565,7 @@ test "CLI validation: root argument and pre-flight validation" {
   // Null byte in root must be rejected
   assert_true(parse_cli(["root\u0000dir"]) is Err(_))
 
-  // Multiple positional arguments must be rejected by argparse
+  // Multiple positional arguments must be rejected by cac
   assert_true(parse_cli(["dir1", "dir2"]) is Err(_))
 
   // Valid root positional argument

@@ -7,10 +7,28 @@ pub fn token(text : String) -> Bool {
     return false
   }
   for c in text {
-    if !((c >= 'a' && c <= 'z') ||
-      (c >= 'A' && c <= 'Z') ||
-      (c >= '0' && c <= '9') ||
-      "!#$%&'*+-.^_`|~".contains(c.to_string())) {
+    let valid = match c {
+      'a'..<='z'
+      | 'A'..<='Z'
+      | '0'..<='9'
+      | '!'
+      | '#'
+      | '$'
+      | '%'
+      | '&'
+      | '\''
+      | '*'
+      | '+'
+      | '-'
+      | '.'
+      | '^'
+      | '_'
+      | '`'
+      | '|'
+      | '~' => true
+      _ => false
+    }
+    if !valid {
       return false
     }
   }

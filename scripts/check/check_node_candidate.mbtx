@@ -1,8 +1,8 @@
 ----
 import {
-  "moonbitlang/async@0.22.7",
-  "moonbitlang/async@0.22.7/fs",
-  "moonbitlang/async@0.22.7/shell",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
   "moonbitlang/core/env",
   "moonbitlang/core/json",
 }
@@ -15,19 +15,31 @@ import {
 
 ///|
 async fn main {
-  @shell.Cmd("moon", ["run", "scripts/maintenance/stage_licenses.mbtx"]).run()
-  let version = @shell.Cmd("node", ["--version"])
-    .output()
-    .stdout()
-    .trim()
-    .to_owned()
+  ignore(
+    @process.run(
+      "moon",
+      ["run", "scripts/maintenance/stage_licenses.mbtx"],
+      accepted_exit_code=code => code == 0,
+    ),
+  )
+  let version = @process.run(
+    "node",
+    ["--version"],
+    stdout=Collect,
+    stderr=Collect,
+  )
+  .stdout_text()
+  .trim()
+  .to_owned()
   if !version.has_prefix("v22.") && !version.has_prefix("v24.") {
     fail("candidate validation requires Node 22 or 24, got " + version)
   }
   let windows = @env.get_env_var("OS") == Some("Windows_NT")
   let os = if windows {
     "win32-x64-msvc"
-  } else if @shell.Cmd("uname", ["-s"]).output().stdout().trim() == "Darwin" {
+  } else if @process.run("uname", ["-s"], stdout=Collect, stderr=Collect)
+    .stdout_text()
+    .trim() == "Darwin" {
     "darwin-arm64"
   } else {
     "linux-x64-gnu"
@@ -36,15 +48,19 @@ async fn main {
   let workspace = @fs.tmpdir(prefix="hs-node-candidate-")
   let npm = if windows { "node" } else { "npm" }
   let npm_prefix : Array[String] = if windows {
-    let executable = @shell.Cmd("where.exe", ["node"])
-      .output()
-      .stdout()
-      .split("\n")
-      .next()
-      .unwrap()
-      .trim()
-      .to_owned()
-      .replace_all(old="\\", new="/")
+    let executable = @process.run(
+      "where.exe",
+      ["node"],
+      stdout=Collect,
+      stderr=Collect,
+    )
+    .stdout_text()
+    .split("\n")
+    .next()
+    .unwrap()
+    .trim()
+    .to_owned()
+    .replace_all(old="\\", new="/")
     let parts = executable.split("/").to_array()
     [parts[:parts.length() - 1].join("/") + "/node_modules/npm/bin/npm-cli.js"]
   } else {
@@ -52,38 +68,51 @@ async fn main {
   }
   let archives : Array[String] = []
   for pkg in ["npm/" + os, "npm/http-server"] {
-    let output = @shell.Cmd(
+    let output = @process.run(
       npm,
       [..npm_prefix, "pack", "--json", "--pack-destination", workspace],
       cwd=root + "/" + pkg,
-    ).output()
-    output.check()
-    guard @json.parse(output.stdout()) is [{ "filename": String(name), .. }, ..] else {
+      stdout=Collect,
+      stderr=Collect,
+      accepted_exit_code=code => code == 0,
+    )
+    guard @json.parse(output.stdout_text())
+      is [{ "filename": String(name), .. }, ..] else {
       fail("npm pack did not report a tarball")
     }
     archives.push(workspace + "/" + name)
-    @shell.Cmd("moon", [
-      "run",
-      "scripts/check/check_licenses.mbtx",
-      "--archive",
-      workspace + "/" + name,
-      "package/licenses",
-    ]).run()
+    ignore(
+      @process.run(
+        "moon",
+        [
+          "run",
+          "scripts/check/check_licenses.mbtx",
+          "--archive",
+          workspace + "/" + name,
+          "package/licenses",
+        ],
+        accepted_exit_code=code => code == 0,
+      ),
+    )
   }
-  @fs.write_file(
+  @fs.write_text(
     workspace + "/package.json",
     "{\"name\":\"candidate-consumer\",\"version\":\"0.0.0\",\"private\":true}",
   )
-  @shell.Cmd(
-    npm,
-    [
-      ..npm_prefix, "install", "--offline", "--ignore-scripts", "--no-audit", "--no-fund",
-      ..archives,
-    ],
-    cwd=workspace,
-  ).run(timeout_ms=60000)
-  let sample = @fs.read_file("tests/consumers/node/index.test.cjs")
-    .text()
+  @async.with_timeout(60000, () => {
+    ignore(
+      @process.run(
+        npm,
+        [
+          ..npm_prefix, "install", "--offline", "--ignore-scripts", "--no-audit",
+          "--no-fund", ..archives,
+        ],
+        cwd=workspace,
+        accepted_exit_code=code => code == 0,
+      ),
+    )
+  })
+  let sample = @fs.read_text("tests/consumers/node/index.test.cjs")
     .replace_all(
       old="require('../../../npm/http-server')",
       new="require('@unmbt/http-server-mbt')",
@@ -92,17 +121,32 @@ async fn main {
       old="import('../../../npm/http-server/index.mjs')",
       new="import('@unmbt/http-server-mbt')",
     )
-  @fs.write_file(workspace + "/consumer.cjs", sample)
-  @fs.write_file(workspace + "/README.md", @fs.read_file("README.md"))
-  @fs.write_file(workspace + "/LICENSE", @fs.read_file("LICENSE"))
-  @shell.Cmd("node", ["consumer.cjs"], cwd=workspace).run(timeout_ms=60000)
-  let async_sample = @fs.read_file("tests/consumers/node/async.test.cjs")
-    .text()
+  @fs.write_text(workspace + "/consumer.cjs", sample)
+  @fs.write_binary(workspace + "/README.md", @fs.read_binary("README.md"))
+  @fs.write_binary(workspace + "/LICENSE", @fs.read_binary("LICENSE"))
+  @async.with_timeout(60000, () => {
+    ignore(
+      @process.run(
+        "node",
+        ["consumer.cjs"],
+        cwd=workspace,
+        accepted_exit_code=code => code == 0,
+      ),
+    )
+  })
+  let async_sample = @fs.read_text("tests/consumers/node/async.test.cjs")
     .replace_all(old="../../../npm/http-server", new="@unmbt/http-server-mbt")
-  @fs.write_file(workspace + "/async.test.cjs", async_sample)
-  @shell.Cmd("node", ["--test", "async.test.cjs"], cwd=workspace).run(
-    timeout_ms=60000,
-  )
+  @fs.write_text(workspace + "/async.test.cjs", async_sample)
+  @async.with_timeout(60000, () => {
+    ignore(
+      @process.run(
+        "node",
+        ["--test", "async.test.cjs"],
+        cwd=workspace,
+        accepted_exit_code=code => code == 0,
+      ),
+    )
+  })
   if !@fs.exists("target/candidate/node") {
     @fs.mkdir("target/candidate/node", recursive=true)
   }
@@ -114,9 +158,9 @@ async fn main {
       .last()
       .unwrap()
       .to_owned()
-    @fs.write_file("target/candidate/node/" + name, @fs.read_file(archive))
+    @fs.write_binary("target/candidate/node/" + name, @fs.read_binary(archive))
   }
-  @fs.write_file(
+  @fs.write_text(
     "target/candidate/node/" + version + ".txt",
     "PASS " +
     version +

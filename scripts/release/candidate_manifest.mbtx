@@ -1,8 +1,8 @@
 ----
 import {
-  "moonbitlang/async@0.22.7",
-  "moonbitlang/async@0.22.7/fs",
-  "moonbitlang/async@0.22.7/shell",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
   "moonbitlang/core/env",
 }
 ----
@@ -13,9 +13,15 @@ import {
 ///|
 async fn digest(path : String, windows : Bool, mac : Bool) -> String {
   let result = if windows {
-    @shell.Cmd("certutil", ["-hashfile", path, "SHA256"]).output()
+    @process.run(
+      "certutil",
+      ["-hashfile", path, "SHA256"],
+      stdout=Collect,
+      stderr=Collect,
+      accepted_exit_code=code => code == 0,
+    )
   } else {
-    @shell.Cmd(
+    @process.run(
       if mac {
         "shasum"
       } else {
@@ -26,10 +32,12 @@ async fn digest(path : String, windows : Bool, mac : Bool) -> String {
       } else {
         [path]
       },
-    ).output()
+      stdout=Collect,
+      stderr=Collect,
+      accepted_exit_code=code => code == 0,
+    )
   }
-  result.check()
-  for line in result.stdout().split("\n") {
+  for line in result.stdout_text().split("\n") {
     let token = line
       .trim()
       .to_owned()
@@ -48,37 +56,58 @@ async fn digest(path : String, windows : Bool, mac : Bool) -> String {
 
 ///|
 async fn main {
-  let version = @shell.Cmd("moon", [
-    "run", "scripts/maintenance/gen_version.mbtx", "--print", "moon.mod",
-  ]).output()
-  version.check()
-  @shell.Cmd("moon", ["run", "scripts/maintenance/stage_licenses.mbtx"]).run()
+  let version = @process.run(
+    "moon",
+    ["run", "scripts/maintenance/gen_version.mbtx", "--print", "moon.mod"],
+    stdout=Collect,
+    stderr=Collect,
+    accepted_exit_code=code => code == 0,
+  )
+  ignore(
+    @process.run(
+      "moon",
+      ["run", "scripts/maintenance/stage_licenses.mbtx"],
+      accepted_exit_code=code => code == 0,
+    ),
+  )
   for dir in ["licenses", "cli/licenses", "cabi/licenses"] {
-    @shell.Cmd("moon", [
-      "run",
-      "scripts/check/check_licenses.mbtx",
-      "--bundle",
-      "target/candidate/" + dir,
-    ]).run()
+    ignore(
+      @process.run(
+        "moon",
+        [
+          "run",
+          "scripts/check/check_licenses.mbtx",
+          "--bundle",
+          "target/candidate/" + dir,
+        ],
+        accepted_exit_code=code => code == 0,
+      ),
+    )
   }
   let windows = @env.get_env_var("OS") == Some("Windows_NT")
   let os = if windows {
     "Windows"
   } else {
-    @shell.Cmd("uname", ["-s"]).output().stdout().trim().to_owned()
+    @process.run("uname", ["-s"], stdout=Collect, stderr=Collect)
+    .stdout_text()
+    .trim()
+    .to_owned()
   }
   let cpu = if windows {
     @env.get_env_var("PROCESSOR_ARCHITECTURE").unwrap_or("unknown")
   } else {
-    @shell.Cmd("uname", ["-m"]).output().stdout().trim().to_owned()
+    @process.run("uname", ["-m"], stdout=Collect, stderr=Collect)
+    .stdout_text()
+    .trim()
+    .to_owned()
   }
   let sdk = "target/candidate/cabi"
   if !@fs.exists(sdk + "/include") {
     @fs.mkdir(sdk + "/include", recursive=true)
   }
-  @fs.write_file(
+  @fs.write_binary(
     sdk + "/include/http_server.h",
-    @fs.read_file("c_abi/include/http_server.h"),
+    @fs.read_binary("c_abi/include/http_server.h"),
   )
   for file in @fs.readdir("target/cabi") {
     if (file.has_prefix("hs_") || file.has_prefix("libhs_")) &&
@@ -89,13 +118,12 @@ async fn main {
         file.has_suffix(".so") ||
         file.has_suffix(".dylib")
       ) {
-      @fs.write_file(sdk + "/" + file, @fs.read_file("target/cabi/" + file))
+      @fs.write_binary(sdk + "/" + file, @fs.read_binary("target/cabi/" + file))
     }
   }
   for version in ["v22.21.1", "v24.10.0"] {
     assert_true(
-      @fs.read_file("target/candidate/node/" + version + ".txt")
-      .text()
+      @fs.read_text("target/candidate/node/" + version + ".txt")
       .has_prefix("PASS " + version),
     )
   }
@@ -105,43 +133,49 @@ async fn main {
       "libevent-static", "libevent-dynamic", "fastapi-uvicorn", "express",
     ] {
     assert_true(
-      @fs.read_file(frameworks + "/" + name + ".log").text().contains("exit=0"),
+      @fs.read_text(frameworks + "/" + name + ".log").contains("exit=0"),
     )
   }
   for mode in ["static", "dynamic"] {
     let file = "libevent_" + mode + (if windows { ".exe" } else { "" })
-    @fs.write_file(
+    @fs.write_binary(
       frameworks + "/" + file,
-      @fs.read_file("target/framework-examples/" + file),
+      @fs.read_binary("target/framework-examples/" + file),
     )
   }
-  @fs.write_file(
+  @fs.write_binary(
     frameworks + "/libevent-LICENSE.txt",
-    @fs.read_file("target/libevent-2.1.12-stable/LICENSE"),
+    @fs.read_binary("target/libevent-2.1.12-stable/LICENSE"),
   )
-  @fs.write_file(
+  @fs.write_binary(
     frameworks + "/PROVENANCE.md",
-    @fs.read_file("examples/c/PROVENANCE.md"),
+    @fs.read_binary("examples/c/PROVENANCE.md"),
   )
-  @fs.write_file(
+  @fs.write_binary(
     frameworks + "/async-abi-1.1.md",
-    @fs.read_file("docs/async-abi-1.1.md"),
+    @fs.read_binary("docs/async-abi-1.1.md"),
   )
-  @shell.Cmd("tar", [
-    "-czf",
-    frameworks + "/examples.tar.gz",
-    "--exclude=node_modules",
-    "--exclude=__pycache__",
-    "examples",
-  ]).run()
+  ignore(
+    @process.run(
+      "tar",
+      [
+        "-czf",
+        frameworks + "/examples.tar.gz",
+        "--exclude=node_modules",
+        "--exclude=__pycache__",
+        "examples",
+      ],
+      accepted_exit_code=code => code == 0,
+    ),
+  )
   if !@fs.exists("target/candidate/sanitizer") {
     @fs.mkdir("target/candidate/sanitizer", recursive=true)
   }
   for file in @fs.readdir("target/sanitizer") {
     if file.has_suffix(".log") {
-      @fs.write_file(
+      @fs.write_binary(
         "target/candidate/sanitizer/" + file,
-        @fs.read_file("target/sanitizer/" + file),
+        @fs.read_binary("target/sanitizer/" + file),
       )
     }
   }
@@ -152,14 +186,31 @@ async fn main {
       "libhs_" + variant + (if os == "Darwin" { ".dylib" } else { ".so" })
     }
     let audit = if windows {
-      @shell.Cmd("llvm-readobj", ["--coff-imports", sdk + "/" + lib]).output()
+      @process.run(
+        "llvm-readobj",
+        ["--coff-imports", sdk + "/" + lib],
+        stdout=Collect,
+        stderr=Collect,
+        accepted_exit_code=code => code == 0,
+      )
     } else if os == "Darwin" {
-      @shell.Cmd("otool", ["-L", sdk + "/" + lib]).output()
+      @process.run(
+        "otool",
+        ["-L", sdk + "/" + lib],
+        stdout=Collect,
+        stderr=Collect,
+        accepted_exit_code=code => code == 0,
+      )
     } else {
-      @shell.Cmd("readelf", ["-d", sdk + "/" + lib]).output()
+      @process.run(
+        "readelf",
+        ["-d", sdk + "/" + lib],
+        stdout=Collect,
+        stderr=Collect,
+        accepted_exit_code=code => code == 0,
+      )
     }
-    audit.check()
-    @fs.write_file(sdk + "/" + lib + ".dependencies.txt", audit.stdout())
+    @fs.write_text(sdk + "/" + lib + ".dependencies.txt", audit.stdout_text())
   }
   let licenses = "target/candidate/licenses"
   if !@fs.exists(licenses) {
@@ -172,7 +223,7 @@ async fn main {
       ("full/CA-PROVENANCE.md", "CA-PROVENANCE.md"),
       ("docs/container-provenance.md", "container-provenance.md"),
     ] {
-    @fs.write_file(licenses + "/" + name, @fs.read_file(source))
+    @fs.write_binary(licenses + "/" + name, @fs.read_binary(source))
   }
   let artifacts : Array[Json] = []
   @fs.walk(
@@ -191,27 +242,36 @@ async fn main {
         // Bootstrap tools belong outside target/candidate.
         artifacts.push({
           "path": path["target/candidate/".length():].to_owned(),
-          "bytes": @fs.read_file(path).binary().length(),
+          "bytes": @fs.read_binary(path).length(),
           "sha256": digest(path, windows, os == "Darwin"),
         })
       }
     },
     max_concurrency=1,
   )
-  let sha = @shell.Cmd("git", ["rev-parse", "HEAD"])
-    .output()
-    .stdout()
-    .trim()
-    .to_owned()
-  let mut status = @shell.Cmd("git", ["status", "--porcelain"]).output()
-  status.check()
-  let mut dirty = status.stdout().trim() != ""
+  let sha = @process.run(
+    "git",
+    ["rev-parse", "HEAD"],
+    stdout=Collect,
+    stderr=Collect,
+  )
+  .stdout_text()
+  .trim()
+  .to_owned()
+  let mut status = @process.run(
+    "git",
+    ["status", "--porcelain"],
+    stdout=Collect,
+    stderr=Collect,
+    accepted_exit_code=code => code == 0,
+  )
+  let mut dirty = status.stdout_text().trim() != ""
   if dirty {
-    println("Candidate source tree changes:\n" + status.stdout())
-    let diff = @shell.Cmd("git", ["diff"]).output()
-    println("Candidate source tree diff:\n" + diff.stdout())
+    println("Candidate source tree changes:\n" + status.stdout_text())
+    let diff = @process.run("git", ["diff"], stdout=Collect, stderr=Collect)
+    println("Candidate source tree diff:\n" + diff.stdout_text())
     let lines : Array[String] = status
-      .stdout()
+      .stdout_text()
       .trim()
       .split("\n")
       .map(fn(s) { s.to_owned() })
@@ -229,12 +289,23 @@ async fn main {
           }
         }
         if file != "" {
-          @shell.Cmd("git", ["checkout", "--", file]).run()
+          ignore(
+            @process.run(
+              "git",
+              ["checkout", "--", file],
+              accepted_exit_code=code => code == 0,
+            ),
+          )
         }
       }
-      status = @shell.Cmd("git", ["status", "--porcelain"]).output()
-      status.check()
-      dirty = status.stdout().trim() != ""
+      status = @process.run(
+        "git",
+        ["status", "--porcelain"],
+        stdout=Collect,
+        stderr=Collect,
+        accepted_exit_code=code => code == 0,
+      )
+      dirty = status.stdout_text().trim() != ""
     }
   }
   let run = @env.get_env_var("GITHUB_RUN_ID").unwrap_or("")
@@ -243,13 +314,23 @@ async fn main {
   )
   let manifest : Json = {
     "schema": 1,
-    "version": version.stdout().trim().to_owned(),
+    "version": version.stdout_text().trim().to_owned(),
     "commit": sha,
     "dirty": dirty,
     "os": os,
     "cpu": cpu,
-    "toolchain": @shell.Cmd("moon", ["version", "--all"]).output().stdout(),
-    "clang": @shell.Cmd("clang", ["--version"]).output().stdout(),
+    "toolchain": @process.run(
+      "moon",
+      ["version", "--all"],
+      stdout=Collect,
+      stderr=Collect,
+    ).stdout_text(),
+    "clang": @process.run(
+      "clang",
+      ["--version"],
+      stdout=Collect,
+      stderr=Collect,
+    ).stdout_text(),
     "target": "native",
     "crt": if windows {
       "MSVC/UCRT; SDK libraries recorded in build log"
@@ -259,7 +340,7 @@ async fn main {
       "Darwin system runtime"
     },
     "pic": !windows,
-    "async": "0.22.5",
+    "async": "core/async",
     "scope": "CLI; ABI 1.1 async engine and complete-server C/Node hosts; libevent/ASGI/Express; owned Native MoonBit engine; experimental Node WasmGC static engine",
     "excluded": [
       "io_uring", "registry publication", "Wasm hostile directory replacement isolation",
@@ -275,5 +356,5 @@ async fn main {
     "job": @env.get_env_var("GITHUB_JOB").unwrap_or("local"),
     "artifacts": artifacts,
   }
-  @fs.write_file("target/candidate/manifest.json", manifest.stringify(indent=2))
+  @fs.write_text("target/candidate/manifest.json", manifest.stringify(indent=2))
 }

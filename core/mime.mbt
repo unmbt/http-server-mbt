@@ -133,25 +133,12 @@ pub fn normalize_extension(raw : String) -> String {
 
 ///|
 fn rfind_slash(s : String) -> Int32? {
-  let len = s.length()
-  for i = len - 1; i >= 0; i = i - 1 {
-    if s[i].to_int() == '/'.to_int() || s[i].to_int() == '\\'.to_int() {
-      return Some(i)
-    }
+  match (s.rev_find("/"), s.rev_find("\\")) {
+    (Some(a), Some(b)) => Some(if a > b { a } else { b })
+    (Some(a), None) => Some(a)
+    (None, Some(b)) => Some(b)
+    (None, None) => None
   }
-  None
-}
-
-///|
-fn rfind_char(s : String, c : Char) -> Int32? {
-  let len = s.length()
-  let target = c.to_int()
-  for i = len - 1; i >= 0; i = i - 1 {
-    if s[i].to_int() == target {
-      return Some(i)
-    }
-  }
-  None
 }
 
 ///|
@@ -168,7 +155,7 @@ pub fn extract_extension(path_or_filename : String) -> String {
     None => clean_path
   }
   // 3. Find dot in filename
-  let dot_idx = rfind_char(filename, '.')
+  let dot_idx = filename.rev_find(".")
   match dot_idx {
     Some(idx) => filename[idx + 1:].to_owned().to_lower()
     None => filename.to_lower()
@@ -406,7 +393,7 @@ pub fn has_file_extension(path : String) -> Bool {
     Some(idx) => clean_path[idx + 1:].to_owned()
     None => clean_path
   }
-  let dot_idx = rfind_char(filename, '.')
+  let dot_idx = filename.rev_find(".")
   match dot_idx {
     Some(idx) => idx > 0
     None => false

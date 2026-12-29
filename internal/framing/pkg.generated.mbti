@@ -1,8 +1,8 @@
-// Generated using `moon info`, DON'T EDIT IT
+// Generated file, DON'T EDIT IT
 package "unmbt/http-server-mbt/internal/framing"
 
 import {
-  "moonbitlang/async/io",
+  "moonbitlang/core/async/io",
   "moonbitlang/core/debug",
   "unmbt/http-server-mbt/core",
 }
@@ -19,25 +19,27 @@ pub suberror ProtocolError {
 pub fn ProtocolError::to_repr(Self) -> @debug.Repr
 
 // Types and methods
-pub struct Connection {
-  // private fields
-}
-pub async fn Connection::_direct_read(Self, FixedArray[Byte], offset~ : Int32, max_len~ : Int32) -> Int32
-pub fn Connection::_get_internal_buffer(Self) -> @io.ReaderBuffer
+type Connection
 pub async fn Connection::drain(Self) -> Unit
-pub async fn Connection::drop(Self, Int32) -> Int32
+pub async fn Connection::drop_all(Self) -> Int64 raise @io.ReaderError
+pub async fn Connection::drop_exactly(Self, Int32) -> Unit raise @io.ReaderError
 pub fn Connection::has_body(Self) -> Bool
 pub async fn Connection::headers(Self) -> Map[String, String]
 pub async fn Connection::line(Self, limit~ : Int32) -> String
-pub fn Connection::new(&@io.Reader) -> Self
-pub async fn Connection::read(Self, FixedArray[Byte], offset? : Int32, max_len? : Int32) -> Int32
-pub async fn Connection::read_all(Self) -> &@io.Data
+pub fn Connection::new(&@io.BinaryReader) -> Self
+pub async fn Connection::peek(Self) -> BytesView? raise @io.ReaderError
+pub async fn Connection::peek_at_least(Self, Int32) -> BytesView raise @io.ReaderError
+pub async fn Connection::peek_exactly(Self, Int32) -> BytesView raise @io.ReaderError
+pub async fn Connection::peek_until(Self, BytesView, include_delimiter? : Bool) -> BytesView? raise @io.ReaderError
+pub async fn Connection::read(Self) -> Bytes? raise @io.ReaderError
+pub async fn Connection::read_all(Self) -> Bytes raise @io.ReaderError
+pub async fn Connection::read_at_least(Self, Int32) -> Bytes raise @io.ReaderError
 pub async fn Connection::read_body(Self, FixedArray[Byte]) -> Int32
-pub async fn Connection::read_exactly(Self, Int32) -> Bytes
+pub async fn Connection::read_exactly(Self, Int32) -> Bytes raise @io.ReaderError
+pub async fn Connection::read_into(Self, MutArrayView[Byte]) -> Int32 raise @io.ReaderError
 pub async fn Connection::read_request(Self) -> Head
-pub async fn Connection::read_some(Self, max_len? : Int32) -> Bytes?
-pub async fn Connection::read_until(Self, StringView) -> String?
-pub impl @io.Reader for Connection
+pub async fn Connection::read_until(Self, BytesView, include_delimiter? : Bool) -> Bytes? raise @io.ReaderError
+pub impl @io.BinaryReader for Connection
 
 pub struct Head {
   request : @core.Request

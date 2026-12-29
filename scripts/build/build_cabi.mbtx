@@ -1,8 +1,8 @@
 ----
 import {
-  "moonbitlang/async@0.22.7",
-  "moonbitlang/async@0.22.7/fs",
-  "moonbitlang/async@0.22.7/shell",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
   "moonbitlang/core/env",
 }
 ----
@@ -22,11 +22,12 @@ import {
 
 
 ///|
+#derive(Debug, Eq)
 enum TargetOs {
   Windows
   Linux
   MacOS
-} derive(Debug, Eq)
+}
 
 ///|
 pub impl Show for TargetOs with fn output(self, logger) {
@@ -69,8 +70,10 @@ async fn detect_target_os() -> TargetOs {
     Some("Linux") => return Linux
     _ => ()
   }
-  let res = @shell.Cmd("uname", ["-s"]).output() catch { _ => return Linux }
-  let out = res.stdout()
+  let res = @process.run("uname", ["-s"], stdout=Collect, stderr=Collect) catch {
+    _ => return Linux
+  }
+  let out = res.stdout_text() catch { _ => "" }
   if out.contains("Darwin") {
     MacOS
   } else {
@@ -314,13 +317,15 @@ async fn find_moonbit_lib_dir(target_os : TargetOs) -> String {
     Windows => "where"
     Linux | MacOS => "which"
   }
-  let res_opt = Some(@shell.Cmd(which_cmd, ["moon"]).output()) catch {
+  let res_opt = Some(
+    @process.run(which_cmd, ["moon"], stdout=Collect, stderr=Collect),
+  ) catch {
     _ => None
   }
   match res_opt {
     Some(res) =>
-      if res.exit_code() == 0 {
-        let stdout = res.stdout()
+      if res.exit_code == 0 {
+        let stdout = res.stdout_text() catch { _ => "" }
         for line in stdout.split("\n") {
           let trimmed = normalize_path(line.trim().to_owned())
           if trimmed == "" {
@@ -387,8 +392,15 @@ async fn discover_toolchain(target_os : TargetOs) -> Toolchain {
       let objcopy_exe = match find_existing(objcopy_candidates) {
         Some(p) => p
         None => {
-          let probe = @shell.Cmd("llvm-objcopy", ["--version"]).output()
-          probe.check()
+          ignore(
+            @process.run(
+              "llvm-objcopy",
+              ["--version"],
+              stdout=Collect,
+              stderr=Collect,
+              accepted_exit_code=code => code == 0,
+            ),
+          )
           "llvm-objcopy"
         }
       }
@@ -483,11 +495,11 @@ async fn compile_c_file(
     }
     args.push("/DMOONBIT_ALLOCATOR=MOONBIT_ALLOCATOR_SYSTEM")
     args.push(c_src)
-    let res = @shell.Cmd(tc.cc_exe, args).output()
-    if res.exit_code() != 0 {
-      println("Failed to compile \{c_src}:\n\{res.stderr()}")
+    let res = @process.run(tc.cc_exe, args, stdout=Collect, stderr=Collect)
+    if res.exit_code != 0 {
+      println("Failed to compile \{c_src}:\n\{res.stderr_text()}")
+      fail_pipeline("cl.exe failed for \{c_src}")
     }
-    res.check()
   } else {
     let args : Array[String] = [
       "-c", "-fPIC", "-fwrapv", "-fno-strict-aliasing", "-DMOONBIT_ALLOCATOR=MOONBIT_ALLOCATOR_MIMALLOC",
@@ -501,11 +513,11 @@ async fn compile_c_file(
     args.push(c_src)
     args.push("-o")
     args.push(obj_dst)
-    let res = @shell.Cmd(tc.cc_exe, args).output()
-    if res.exit_code() != 0 {
-      println("Failed to compile \{c_src}:\n\{res.stderr()}")
+    let res = @process.run(tc.cc_exe, args, stdout=Collect, stderr=Collect)
+    if res.exit_code != 0 {
+      println("Failed to compile \{c_src}:\n\{res.stderr_text()}")
+      fail_pipeline("cc failed for \{c_src}")
     }
-    res.check()
   }
 }
 
@@ -533,34 +545,7 @@ async fn find_c_source_for_obj(src : String, tc : Toolchain) -> String {
     }
   }
 
-  // 2. Check if in .mooncakes/moonbitlang/async/
-  let prefix = ".mooncakes/moonbitlang/async/"
-  match src.find(prefix) {
-    Some(idx) => {
-      let sub = src[idx + prefix.length():]
-      let sub_c = sub
-        .replace_all(old=".obj", new=".c")
-        .replace_all(old=".o", new=".c")
-      let home = match @env.get_env_var("HOME") {
-        Some(h) => h
-        None => ""
-      }
-      if home != "" {
-        let async_root = home + "/.moon/cache/deps/v1/sources/moonbitlang/async"
-        if file_exists(async_root) {
-          for ver in ["0.22.7"] {
-            let cand = async_root + "/\{ver}/src/\{sub_c}"
-            if file_exists(cand) {
-              return cand
-            }
-          }
-        }
-      }
-    }
-    None => ()
-  }
-
-  // 3. Check if a .c file with the same name exists alongside the .o
+  // 2. Check if a .c file with the same name exists alongside the .o
   let dir_path = if slash_idx > 0 {
     src[:slash_idx - 1].to_owned()
   } else {
@@ -595,7 +580,7 @@ async fn collect_and_stage_objects(
   tc : Toolchain,
 ) -> Array[String] {
   if file_exists(staging_dir) {
-    @fs.rmdir(staging_dir, recursive=true)
+    @fs.remove(staging_dir, recursive=true)
   }
   @fs.mkdir(staging_dir, recursive=true)
 
@@ -651,15 +636,22 @@ async fn collect_and_stage_objects(
       embedded_pool_staged = true
       compile_c_file(tc, "c_abi/runtime/embedded_thread_pool.c", dst)
     } else {
-      @fs.write_file(dst, @fs.read_file(src).binary())
+      @fs.write_binary(dst, @fs.read_binary(src))
     }
     if target_os == Windows && objcopy_exe != "" {
       // Strip .drectve, .voltbl, .gfids using llvm-objcopy for symbol isolation
-      let res = @shell.Cmd(objcopy_exe, [
-        "--remove-section=.drectve", "--remove-section=.voltbl", "--remove-section=.gfids",
-        dst,
-      ]).output()
-      res.check()
+      ignore(
+        @process.run(
+          objcopy_exe,
+          [
+            "--remove-section=.drectve", "--remove-section=.voltbl", "--remove-section=.gfids",
+            dst,
+          ],
+          stdout=Collect,
+          stderr=Collect,
+          accepted_exit_code=code => code == 0,
+        ),
+      )
     } else if !embedded_signal && !embedded_pool && target_os == Linux &&
       (src.contains("runtime-") || src.contains(".mooncakes")) {
       let c_src = find_c_source_for_obj(src, tc)
@@ -718,13 +710,18 @@ async fn build_variant(
       for obj in staged {
         link_buf.write_string("\"\{obj}\"\n")
       }
-      @fs.write_file(link_rsp, link_buf.to_string())
+      @fs.write_text(link_rsp, link_buf.to_string())
 
-      let link_out = @shell.Cmd(tc.link_exe, ["@\{link_rsp}"]).output()
-      if link_out.exit_code() != 0 {
-        println("ERROR: link.exe failed with exit code \{link_out.exit_code()}")
-        println("STDOUT:\n" + link_out.stdout())
-        println("STDERR:\n" + link_out.stderr())
+      let link_out = @process.run(
+        tc.link_exe,
+        ["@\{link_rsp}"],
+        stdout=Collect,
+        stderr=Collect,
+      )
+      if link_out.exit_code != 0 {
+        println("ERROR: link.exe failed with exit code \{link_out.exit_code}")
+        println("STDOUT:\n" + link_out.stdout_text())
+        println("STDERR:\n" + link_out.stderr_text())
         fail_pipeline("link.exe failed for hs_\{variant}.dll")
       }
 
@@ -737,13 +734,18 @@ async fn build_variant(
       for obj in staged {
         lib_buf.write_string("\"\{obj}\"\n")
       }
-      @fs.write_file(lib_rsp, lib_buf.to_string())
+      @fs.write_text(lib_rsp, lib_buf.to_string())
 
-      let lib_out = @shell.Cmd(tc.lib_exe, ["@\{lib_rsp}"]).output()
-      if lib_out.exit_code() != 0 {
-        println("ERROR: lib.exe failed with exit code \{lib_out.exit_code()}")
-        println("STDOUT:\n" + lib_out.stdout())
-        println("STDERR:\n" + lib_out.stderr())
+      let lib_out = @process.run(
+        tc.lib_exe,
+        ["@\{lib_rsp}"],
+        stdout=Collect,
+        stderr=Collect,
+      )
+      if lib_out.exit_code != 0 {
+        println("ERROR: lib.exe failed with exit code \{lib_out.exit_code}")
+        println("STDOUT:\n" + lib_out.stdout_text())
+        println("STDERR:\n" + lib_out.stderr_text())
         fail_pipeline("lib.exe failed for hs_\{variant}_static.lib")
       }
     }
@@ -781,13 +783,18 @@ async fn build_variant(
       link_args.push("-lm")
       link_args.push("-ldl")
 
-      let link_out = @shell.Cmd(tc.link_exe, link_args).output()
-      if link_out.exit_code() != 0 {
+      let link_out = @process.run(
+        tc.link_exe,
+        link_args,
+        stdout=Collect,
+        stderr=Collect,
+      )
+      if link_out.exit_code != 0 {
         println(
-          "ERROR: clang failed for libhs_\{variant}.so with exit code \{link_out.exit_code()}",
+          "ERROR: clang failed for libhs_\{variant}.so with exit code \{link_out.exit_code}",
         )
-        println("STDOUT:\n" + link_out.stdout())
-        println("STDERR:\n" + link_out.stderr())
+        println("STDOUT:\n" + link_out.stdout_text())
+        println("STDERR:\n" + link_out.stderr_text())
         fail_pipeline("clang failed for libhs_\{variant}.so")
       }
 
@@ -811,13 +818,18 @@ async fn build_variant(
           ar_args.push(msimd_obj)
         }
       }
-      let ar_out = @shell.Cmd(tc.lib_exe, ar_args).output()
-      if ar_out.exit_code() != 0 {
+      let ar_out = @process.run(
+        tc.lib_exe,
+        ar_args,
+        stdout=Collect,
+        stderr=Collect,
+      )
+      if ar_out.exit_code != 0 {
         println(
-          "ERROR: ar failed for libhs_\{variant}.a with exit code \{ar_out.exit_code()}",
+          "ERROR: ar failed for libhs_\{variant}.a with exit code \{ar_out.exit_code}",
         )
-        println("STDOUT:\n" + ar_out.stdout())
-        println("STDERR:\n" + ar_out.stderr())
+        println("STDOUT:\n" + ar_out.stdout_text())
+        println("STDERR:\n" + ar_out.stderr_text())
         fail_pipeline("ar failed for libhs_\{variant}.a")
       }
     }
@@ -852,13 +864,18 @@ async fn build_variant(
       link_args.push("-lpthread")
       link_args.push("-lm")
 
-      let link_out = @shell.Cmd(tc.link_exe, link_args).output()
-      if link_out.exit_code() != 0 {
+      let link_out = @process.run(
+        tc.link_exe,
+        link_args,
+        stdout=Collect,
+        stderr=Collect,
+      )
+      if link_out.exit_code != 0 {
         println(
-          "ERROR: clang failed for libhs_\{variant}.dylib with exit code \{link_out.exit_code()}",
+          "ERROR: clang failed for libhs_\{variant}.dylib with exit code \{link_out.exit_code}",
         )
-        println("STDOUT:\n" + link_out.stdout())
-        println("STDERR:\n" + link_out.stderr())
+        println("STDOUT:\n" + link_out.stdout_text())
+        println("STDERR:\n" + link_out.stderr_text())
         fail_pipeline("clang failed for libhs_\{variant}.dylib")
       }
 
@@ -882,13 +899,18 @@ async fn build_variant(
           ar_args.push(msimd_obj)
         }
       }
-      let ar_out = @shell.Cmd(tc.lib_exe, ar_args).output()
-      if ar_out.exit_code() != 0 {
+      let ar_out = @process.run(
+        tc.lib_exe,
+        ar_args,
+        stdout=Collect,
+        stderr=Collect,
+      )
+      if ar_out.exit_code != 0 {
         println(
-          "ERROR: ar failed for libhs_\{variant}.a with exit code \{ar_out.exit_code()}",
+          "ERROR: ar failed for libhs_\{variant}.a with exit code \{ar_out.exit_code}",
         )
-        println("STDOUT:\n" + ar_out.stdout())
-        println("STDERR:\n" + ar_out.stderr())
+        println("STDOUT:\n" + ar_out.stdout_text())
+        println("STDERR:\n" + ar_out.stderr_text())
         fail_pipeline("ar failed for libhs_\{variant}.a")
       }
     }
@@ -899,12 +921,17 @@ async fn build_variant(
 async fn verify_exports(tc : Toolchain, dylib_path : String) -> Unit {
   println("Verifying exports for \{dylib_path}...")
   if tc.target_os == Windows {
-    let out = @shell.Cmd(tc.sym_exe, ["/EXPORTS", dylib_path]).output()
-    if out.exit_code() != 0 {
-      fail_pipeline("dumpbin failed on \{dylib_path}: \{out.stderr()}")
+    let out = @process.run(
+      tc.sym_exe,
+      ["/EXPORTS", dylib_path],
+      stdout=Collect,
+      stderr=Collect,
+    )
+    if out.exit_code != 0 {
+      fail_pipeline("dumpbin failed on \{dylib_path}: \{out.stderr_text()}")
     }
-    let stdout = out.stdout()
-    for symbol in @fs.read_file("c_abi/exports.txt").text().split("\n").map(s=>s.trim().to_owned()).filter(s=>s!="") {
+    let stdout = out.stdout_text()
+    for symbol in @fs.read_text("c_abi/exports.txt").split("\n").map(s=>s.trim().to_owned()).filter(s=>s!="") {
       assert_true(stdout.contains(" " + symbol), msg="missing ABI export " + symbol)
     }
     guard stdout.contains("19 number of functions") else {
@@ -928,11 +955,16 @@ async fn verify_exports(tc : Toolchain, dylib_path : String) -> Unit {
     } else {
       ["-gU", dylib_path]
     }
-    let out = @shell.Cmd(tc.sym_exe, nm_args).output()
-    if out.exit_code() != 0 {
-      fail_pipeline("nm failed on \{dylib_path}: \{out.stderr()}")
+    let out = @process.run(
+      tc.sym_exe,
+      nm_args,
+      stdout=Collect,
+      stderr=Collect,
+    )
+    if out.exit_code != 0 {
+      fail_pipeline("nm failed on \{dylib_path}: \{out.stderr_text()}")
     }
-    let stdout = out.stdout()
+    let stdout = out.stdout_text()
     guard stdout.contains("hs_abi_version") &&
       stdout.contains("hs_server_start") &&
       stdout.contains("hs_server_stop") &&
@@ -959,11 +991,11 @@ async fn verify_exports(tc : Toolchain, dylib_path : String) -> Unit {
       if fields[fields.length() - 2] == "A" {
         continue
       }
-      exported.add(symbol)
+      exported.insert(symbol)
     }
     assert_eq(exported.length(), 19)
     for
-      symbol in @fs.read_file("c_abi/exports.txt").text().split("\n").map(s=>s.trim().to_owned()).filter(s=>s!="") {
+      symbol in @fs.read_text("c_abi/exports.txt").split("\n").map(s=>s.trim().to_owned()).filter(s=>s!="") {
       assert_true(exported.contains(symbol))
     }
   }
@@ -978,11 +1010,11 @@ async fn verify_mbedtls_absence(tc : Toolchain, lib_path : String) -> Unit {
   } else {
     [lib_path]
   }
-  let out = @shell.Cmd(tc.sym_exe, args).output()
-  if out.exit_code() != 0 {
-    fail_pipeline("symbol tool failed on \{lib_path}: \{out.stderr()}")
+  let out = @process.run(tc.sym_exe, args, stdout=Collect, stderr=Collect)
+  if out.exit_code != 0 {
+    fail_pipeline("symbol tool failed on \{lib_path}: \{out.stderr_text()}")
   }
-  let stdout = out.stdout()
+  let stdout = out.stdout_text()
   guard !stdout.contains("mbedtls_") && !stdout.contains("psa_") else {
     fail_pipeline("\{lib_path} contains forbidden mbedtls or psa symbols!")
   }
@@ -1039,10 +1071,15 @@ async fn test_c_consumer(
       args.push("ntdll.lib")
       args.push("/NODEFAULTLIB:msvcrt.lib")
     }
-    let cl_out = @shell.Cmd(tc.cc_exe, args).output()
-    if cl_out.exit_code() != 0 {
-      println("cl.exe stdout:\n\{cl_out.stdout()}")
-      println("cl.exe stderr:\n\{cl_out.stderr()}")
+    let cl_out = @process.run(
+      tc.cc_exe,
+      args,
+      stdout=Collect,
+      stderr=Collect,
+    )
+    if cl_out.exit_code != 0 {
+      println("cl.exe stdout:\n\{cl_out.stdout_text()}")
+      println("cl.exe stderr:\n\{cl_out.stderr_text()}")
       fail_pipeline("cl.exe failed for \{test_name}")
     }
   } else {
@@ -1080,22 +1117,35 @@ async fn test_c_consumer(
         args.push("-lm")
       }
     }
-    let cc_out = @shell.Cmd(tc.cc_exe, args).output()
-    if cc_out.exit_code() != 0 {
-      println("\{tc.cc_exe} stdout:\n\{cc_out.stdout()}")
-      println("\{tc.cc_exe} stderr:\n\{cc_out.stderr()}")
+    let cc_out = @process.run(
+      tc.cc_exe,
+      args,
+      stdout=Collect,
+      stderr=Collect,
+    )
+    if cc_out.exit_code != 0 {
+      println("\{tc.cc_exe} stdout:\n\{cc_out.stdout_text()}")
+      println("\{tc.cc_exe} stderr:\n\{cc_out.stderr_text()}")
       fail_pipeline("\{tc.cc_exe} failed for \{test_name}")
     }
   }
 
   println("Running consumer test \{test_name}...")
   let run_cmd = if tc.target_os == Windows { exe_path } else { "./\{exe_name}" }
-  let run_out = @shell.Cmd(run_cmd, [], cwd="target/cabi").output(timeout_ms=30000)
-  if run_out.exit_code() != 0 {
-    println("Consumer test \{test_name} stdout:\n" + run_out.stdout())
-    println("Consumer test \{test_name} stderr:\n" + run_out.stderr())
+  let run_out = @async.with_timeout(30000, () => {
+    @process.run(
+      run_cmd,
+      [],
+      cwd="target/cabi",
+      stdout=Collect,
+      stderr=Collect,
+    )
+  })
+  if run_out.exit_code != 0 {
+    println("Consumer test \{test_name} stdout:\n" + run_out.stdout_text())
+    println("Consumer test \{test_name} stderr:\n" + run_out.stderr_text())
     fail_pipeline(
-      "Consumer test \{test_name} failed with code \{run_out.exit_code()}",
+      "Consumer test \{test_name} failed with code \{run_out.exit_code}",
     )
   }
   println("  -> PASS: \{test_name}")
@@ -1141,31 +1191,40 @@ async fn main {
       let root = normalize_path(@fs.realpath("."))
       let resolved = normalize_path(@fs.realpath(dir))
       assert_eq(resolved, root + "/" + dir)
-      @fs.rmdir(resolved, recursive=true)
+      @fs.remove(resolved, recursive=true)
     }
   }
   println("2. Building MoonBit packages...")
-  ensure_embedded_async()
-  let test_min = @shell.Cmd("moon", [
-    "test", "c_abi/thin", "--target", "native", "--release", "--target-dir", "target/cabi-build",
-  ]).output()
-  if test_min.exit_code() != 0 {
+  let test_min = @process.run(
+    "moon",
+    [
+      "test", "c_abi/thin", "--target", "native", "--release", "--target-dir", "target/cabi-build",
+    ],
+    stdout=Collect,
+    stderr=Collect,
+  )
+  if test_min.exit_code != 0 {
     println(
-      "ERROR: moon test c_abi/thin failed with exit code \{test_min.exit_code()}",
+      "ERROR: moon test c_abi/thin failed with exit code \{test_min.exit_code}",
     )
-    println("STDOUT:\n" + test_min.stdout())
-    println("STDERR:\n" + test_min.stderr())
+    println("STDOUT:\n" + test_min.stdout_text())
+    println("STDERR:\n" + test_min.stderr_text())
     fail_pipeline("moon test c_abi/thin failed")
   }
-  let test_full = @shell.Cmd("moon", [
-    "test", "c_abi/full", "--target", "native", "--release", "--target-dir", "target/cabi-build",
-  ]).output()
-  if test_full.exit_code() != 0 {
+  let test_full = @process.run(
+    "moon",
+    [
+      "test", "c_abi/full", "--target", "native", "--release", "--target-dir", "target/cabi-build",
+    ],
+    stdout=Collect,
+    stderr=Collect,
+  )
+  if test_full.exit_code != 0 {
     println(
-      "ERROR: moon test c_abi/full failed with exit code \{test_full.exit_code()}",
+      "ERROR: moon test c_abi/full failed with exit code \{test_full.exit_code}",
     )
-    println("STDOUT:\n" + test_full.stdout())
-    println("STDERR:\n" + test_full.stderr())
+    println("STDOUT:\n" + test_full.stdout_text())
+    println("STDERR:\n" + test_full.stderr_text())
     fail_pipeline("moon test c_abi/full failed")
   }
 
@@ -1174,7 +1233,7 @@ async fn main {
     Linux | MacOS => ".o"
   }
   emit_foreign_c(tc, "thin")
-  emit_embedded_c(tc, "thin")
+  verify_embedded_c("thin")
   let thin_obj = "target/cabi-build/native/release/build/c_abi/thin/thin\{ext}"
   let thin_bridge = "target/cabi-build/native/release/build/c_abi/thin/bridge\{ext}"
   if file_exists("target/cabi-build/native/release/build/c_abi/thin/thin.c") {
@@ -1190,7 +1249,7 @@ async fn main {
   }
 
   emit_foreign_c(tc, "full")
-  emit_embedded_c(tc, "full")
+  verify_embedded_c("full")
   let full_obj = "target/cabi-build/native/release/build/c_abi/full/full\{ext}"
   let full_bridge = "target/cabi-build/native/release/build/c_abi/full/bridge\{ext}"
   if file_exists("target/cabi-build/native/release/build/c_abi/full/full.c") {
@@ -1212,9 +1271,9 @@ async fn main {
   if !file_exists("target/cabi/include") {
     @fs.mkdir("target/cabi/include", recursive=true)
   }
-  @fs.write_file(
+  @fs.write_binary(
     "target/cabi/include/http_server.h",
-    @fs.read_file("c_abi/include/http_server.h").binary(),
+    @fs.read_binary("c_abi/include/http_server.h"),
   )
 
   println("4. Building thin variant (no TLS backend, static HTTP server)...")
@@ -1293,7 +1352,7 @@ async fn main {
       ]
   }
   for art in artifacts {
-    let size = @fs.read_file(art).binary().length()
+    let size = @fs.read_binary(art).length()
     println("  - \{art} (\{size} bytes)")
   }
   println("==================================================================")
@@ -1312,18 +1371,23 @@ async fn emit_foreign_c(tc : Toolchain, variant : String) -> Unit {
   if file_exists(generated) {
     @fs.remove(generated)
   }
-  let result = @shell.Cmd("moon", [
-    "build",
-    "c_abi/" + variant,
-    "--target",
-    "native",
-    "--release",
-    "--deny-warn", "--warn-list", "-cancellable_defer-deprecated_syntax",
-    "--target-dir",
-    "target/cabi-build",
-  ]).output()
-  if result.exit_code() != 0 {
-    let diagnostic = result.stdout() + result.stderr()
+  let result = @process.run(
+    "moon",
+    [
+      "build",
+      "c_abi/" + variant,
+      "--target",
+      "native",
+      "--release",
+      "--deny-warn",
+      "--target-dir",
+      "target/cabi-build",
+    ],
+    stdout=Collect,
+    stderr=Collect,
+  )
+  if result.exit_code != 0 {
+    let diagnostic = result.stdout_text() + result.stderr_text()
     let expected = match tc.target_os {
       Windows => diagnostic.contains("LNK1561")
       Linux =>
@@ -1335,7 +1399,7 @@ async fn emit_foreign_c(tc : Toolchain, variant : String) -> Unit {
     }
     if !expected || !file_exists(generated) {
       println(diagnostic)
-      result.check()
+      fail_pipeline("moon build c_abi/\{variant} failed")
     }
     println(
       "T-002: verified known foreign-library executable-link limitation for " +
@@ -1348,84 +1412,18 @@ async fn emit_foreign_c(tc : Toolchain, variant : String) -> Unit {
 }
 
 ///|
-// Check the async source used by the C ABI substitution. This must stay in
-// sync with the regular project dependency so that the generated core and
-// runtime objects use the same compiler-facing APIs.
-async fn ensure_embedded_async() -> Unit {
-  let root = ".mooncakes/moonbitlang/async"
-  let manifest_path = root + "/moon.mod"
-  guard file_exists(manifest_path) else {
-    fail_pipeline("async dependency is missing from .mooncakes")
-  }
-  let manifest = @fs.read_file(manifest_path).text()
-  guard manifest.contains("version = \"0.22.7\"") else {
-    fail_pipeline("embedded async entry requires async 0.22.7")
-  }
-}
-
-///|
-// Compile upstream source with an owned integration entry into the ABI-only
-// build tree. Never edit the dependency cache or generated C. -no-mi preserves
-// the public interface already checked by Moon; only this core is substituted.
-async fn compile_embedded_entry(tc : Toolchain) -> Unit {
-  let source = ".mooncakes/moonbitlang/async/src"
-  let manifest = @fs.read_file(".mooncakes/moonbitlang/async/moon.mod").text()
-  guard manifest.contains("version = \"0.22.7\"") else {
-    fail_pipeline("embedded async entry requires async 0.22.7")
-  }
-  let output = "target/cabi-build/native/release/build/.mooncakes/moonbitlang/async"
-  let args : Array[String] = ["build-package"]
-  for file in @fs.readdir(source) {
-    if file.has_suffix(".mbt") && !file.has_suffix("_test.mbt") &&
-      !file.has_suffix("_wbtest.mbt") && !file.has_prefix("integration.") {
-      args.push(source + "/" + file)
-    }
-  }
-  args.push("c_abi/embedded/integration.mbt")
-  args.append(["-w", "-a", "-o", output + "/async.core", "-pkg", "moonbitlang/async",
-    "-pkg-type", "library", "-target", "native", "-no-mi", "-std-path", tc.moon_lib_dir + "/core/_build/native/release/bundle"])
-  for dep in ["set", "cmp", "prelude"] {
-    args.append(["-i", tc.moon_lib_dir + "/core/_build/native/release/bundle/" + dep + "/" + dep + ".mi:" + dep])
-  }
-  args.append(["-i", tc.moon_lib_dir + "/core/_build/native/release/bundle/async/async.mi:core_async"])
-  for (path, dep_name) in [("internal/coroutine", "coroutine"), ("internal/event_loop", "event_loop"),
-    ("aqueue", "aqueue"), ("semaphore", "semaphore"), ("cond_var", "cond_var"), ("internal/env_util", "env_util")] {
-    args.append(["-i", output + "/" + path + "/" + dep_name + ".mi:" + dep_name])
-  }
-  @shell.Cmd("moonc", args).run()
-}
-
-///|
-// Moon may rebuild externally changed outputs. Relink directly from its dry-run
-// plan after the controlled source compilation, without re-entering the build.
-async fn emit_embedded_c(tc : Toolchain, variant : String) -> Unit {
-  let plan = @shell.Cmd("moon", ["build", "c_abi/" + variant, "--target", "native", "--release", "--target-dir", "target/cabi-build", "--dry-run"]).output()
-  plan.check()
-  compile_embedded_entry(tc)
-  let home = tc.moon_lib_dir.strip_suffix("/lib").unwrap().to_owned()
-  let mut linked = false
-  for line in plan.stdout().split("\n") {
-    if line.has_prefix("moonc link-core ") {
-      let args : Array[String] = []
-      let mut token = ""
-      let mut quoted = false
-      for c in line.to_owned().replace_all(old="$MOON_HOME", new=home) {
-        if c == '\'' { quoted = !quoted }
-        else if c == ' ' && !quoted {
-          if token.length() > 0 { args.push(token); token = "" }
-        } else { token += c.to_string() }
-      }
-      if token.length() > 0 { args.push(token) }
-      guard !quoted && args[0] == "moonc" else { fail("unrecognized moon dry-run quoting") }
-      @shell.Cmd("moonc", args[1:].to_owned()).run()
-      linked = true
-    }
-  }
-  assert_true(linked)
-  let source = @fs.read_file("target/cabi-build/native/release/build/c_abi/" + variant + "/" + variant + ".c").text()
-  // async 0.22.7's core integration owns the process-exit fallback for its
-  // public run_async_main entry. It is expected in generated C, but an exit
-  // emitted by the ABI package itself would still be a contract violation.
+// Verify generated ABI C does not emit process exits outside core/async's
+// integration fallback. c_abi/runtime/runtime.mbt catches all exceptions
+// before returning to run_async_main, and embedded_signal.c disables signal
+// termination.
+async fn verify_embedded_c(variant : String) -> Unit {
+  let source = @fs.read_text(
+    "target/cabi-build/native/release/build/c_abi/" +
+    variant +
+    "/" +
+    variant +
+    ".c",
+  )
   let mut source_file = ""
   let mut has_abi_exit = false
   for line in source.split("\n") {

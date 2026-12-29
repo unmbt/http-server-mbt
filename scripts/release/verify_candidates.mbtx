@@ -1,8 +1,8 @@
 ----
 import {
-  "moonbitlang/async@0.22.7",
-  "moonbitlang/async@0.22.7/fs",
-  "moonbitlang/async@0.22.7/shell",
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
   "moonbitlang/core/env",
   "moonbitlang/core/json",
 }
@@ -15,16 +15,24 @@ import {
 async fn hash_file(path : String) -> String {
   let windows = @env.get_env_var("OS") == Some("Windows_NT")
   let output = if windows {
-    @shell.Cmd("certutil", ["-hashfile", path, "SHA256"]).output()
+    @process.run(
+      "certutil",
+      ["-hashfile", path, "SHA256"],
+      stdout=Collect,
+      stderr=Collect,
+      accepted_exit_code=code => code == 0,
+    )
   } else {
-    @shell.Cmd(
+    @process.run(
       // Available on both Linux and macOS runners.
       "shasum",
       ["-a", "256", path],
-    ).output()
+      stdout=Collect,
+      stderr=Collect,
+      accepted_exit_code=code => code == 0,
+    )
   }
-  output.check()
-  for line in output.stdout().split("\n") {
+  for line in output.stdout_text().split("\n") {
     let token = line
       .trim()
       .to_owned()
@@ -46,7 +54,7 @@ async fn verify_all(base : String, expected : String, version : String) -> Unit 
   let seen : Set[String] = Set([])
   for dir in @fs.readdir(base) {
     let root = base + "/" + dir
-    let manifest = @json.parse(@fs.read_file(root + "/manifest.json").text())
+    let manifest = @json.parse(@fs.read_text(root + "/manifest.json"))
     guard manifest
       is {
         "commit": String(sha),
@@ -68,7 +76,7 @@ async fn verify_all(base : String, expected : String, version : String) -> Unit 
     if seen.contains(platform) {
       fail("duplicate platform candidate")
     }
-    seen.add(platform)
+    seen.insert(platform)
     if artifacts.is_empty() {
       fail("empty artifact inventory")
     }
@@ -92,10 +100,10 @@ async fn verify_all(base : String, expected : String, version : String) -> Unit 
         fail("unsafe artifact path")
       }
       assert_false(paths.contains(path))
-      paths.add(path)
+      paths.insert(path)
       assert_true(@fs.kind(root + "/" + path) == @fs.Regular)
       assert_eq(
-        @fs.read_file(root + "/" + path).binary().length().to_double(),
+        @fs.read_binary(root + "/" + path).length().to_double(),
         size,
       )
       assert_eq(hash_file(root + "/" + path), hash)
@@ -123,25 +131,39 @@ async fn verify_all(base : String, expected : String, version : String) -> Unit 
 
 ///|
 async fn main {
-  let version = @shell.Cmd("moon", [
-    "run", "scripts/maintenance/gen_version.mbtx", "--print", "moon.mod",
-  ]).output()
-  version.check()
-  let head = @shell.Cmd("git", ["rev-parse", "HEAD"]).output()
-  head.check()
+  let version = @process.run(
+    "moon",
+    ["run", "scripts/maintenance/gen_version.mbtx", "--print", "moon.mod"],
+    stdout=Collect,
+    stderr=Collect,
+    accepted_exit_code=code => code == 0,
+  )
+  let head = @process.run(
+    "git",
+    ["rev-parse", "HEAD"],
+    stdout=Collect,
+    stderr=Collect,
+    accepted_exit_code=code => code == 0,
+  )
   verify_all(
     "target/verified-candidates",
-    head.stdout().trim().to_owned(),
-    version.stdout().trim().to_owned(),
+    head.stdout_text().trim().to_owned(),
+    version.stdout_text().trim().to_owned(),
   )
   for dir in @fs.readdir("target/verified-candidates") {
     for subdir in ["licenses", "cli/licenses", "cabi/licenses"] {
-      @shell.Cmd("moon", [
-        "run",
-        "scripts/check/check_licenses.mbtx",
-        "--bundle",
-        "target/verified-candidates/" + dir + "/" + subdir,
-      ]).run()
+      ignore(
+        @process.run(
+          "moon",
+          [
+            "run",
+            "scripts/check/check_licenses.mbtx",
+            "--bundle",
+            "target/verified-candidates/" + dir + "/" + subdir,
+          ],
+          accepted_exit_code=code => code == 0,
+        ),
+      )
     }
   }
   println("All three same-commit candidate inventories and hashes verified.")
@@ -150,7 +172,7 @@ async fn main {
 ///|
 async test "N-18 inventories reject missing platform, altered bytes, foreign commit and extra files" {
   let root = @fs.tmpdir(prefix="hs-release-inventory-")
-  defer (@fs.rmdir(root, recursive=true) catch { _ => () })
+  defer (@fs.remove(root, recursive=true) catch { _ => () })
   let manifests : Array[(String, String)] = []
   for
     (os, cpu) in [
@@ -160,7 +182,7 @@ async test "N-18 inventories reject missing platform, altered bytes, foreign com
     ] {
     let dir = root + "/" + os
     @fs.mkdir(dir, recursive=true)
-    @fs.write_file(dir + "/artifact.txt", "original")
+    @fs.write_text(dir + "/artifact.txt", "original")
     let manifest : Json = {
       "commit": "test-commit",
       "version": "0.4.2",
@@ -177,7 +199,7 @@ async test "N-18 inventories reject missing platform, altered bytes, foreign com
       ],
     }
     let content = manifest.stringify()
-    @fs.write_file(dir + "/manifest.json", content)
+    @fs.write_text(dir + "/manifest.json", content)
     manifests.push((dir, content))
   }
   verify_all(root, "test-commit", "0.4.2")
@@ -191,7 +213,7 @@ async test "N-18 inventories reject missing platform, altered bytes, foreign com
       },
     )
   }
-  @fs.write_file(root + "/Linux/artifact.txt", "modified")
+  @fs.write_text(root + "/Linux/artifact.txt", "modified")
   assert_true(
     try {
       verify_all(root, "test-commit", "0.4.2")
@@ -200,8 +222,8 @@ async test "N-18 inventories reject missing platform, altered bytes, foreign com
       _ => true
     },
   )
-  @fs.write_file(root + "/Linux/artifact.txt", "original")
-  @fs.write_file(root + "/Linux/extra.txt", "unverified")
+  @fs.write_text(root + "/Linux/artifact.txt", "original")
+  @fs.write_text(root + "/Linux/extra.txt", "unverified")
   assert_true(
     try {
       verify_all(root, "test-commit", "0.4.2")
@@ -212,7 +234,7 @@ async test "N-18 inventories reject missing platform, altered bytes, foreign com
   )
   @fs.remove(root + "/Linux/extra.txt")
   for (dir, content) in manifests {
-    @fs.write_file(
+    @fs.write_text(
       dir + "/manifest.json",
       content.replace_all(old="\"dirty\":false", new="\"dirty\":true"),
     )
@@ -224,9 +246,9 @@ async test "N-18 inventories reject missing platform, altered bytes, foreign com
         _ => true
       },
     )
-    @fs.write_file(dir + "/manifest.json", content)
+    @fs.write_text(dir + "/manifest.json", content)
   }
-  @fs.rmdir(root + "/Darwin", recursive=true)
+  @fs.remove(root + "/Darwin", recursive=true)
   assert_true(
     try {
       verify_all(root, "test-commit", "0.4.2")

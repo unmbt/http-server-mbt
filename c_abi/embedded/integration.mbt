@@ -1,4 +1,4 @@
-// Derived from moonbitlang/async 0.22.7 src/integration.mbt.
+// Derived from moonbitlang/core/async integration.mbt.
 // Copyright 2025 International Digital Economy Academy. Apache-2.0.
 // ABI-only compilation substitution: preserve the interface, let the bridge
 // retire the owner and fail queued commands after normal exception unwinding.

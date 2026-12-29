@@ -19,6 +19,7 @@ let mimes : Array[@core.MimeRegistry] = []
 priv suberror ProtocolError
 
 ///|
+#export_name("abi_version")
 pub fn abi_version() -> Int32 {
   1
 }
@@ -38,6 +39,7 @@ fn error_json(error : Error) -> String {
 }
 
 ///|
+#export_name("configure")
 pub fn configure(text : String) -> String {
   try {
     guard configurations.is_empty() else { raise ProtocolError }
@@ -143,6 +145,7 @@ fn emit(id : Int32, p : Pending) -> String {
 }
 
 ///|
+#export_name("begin_request")
 pub fn begin_request(id : Int32, text : String) -> String {
   try {
     guard !configurations.is_empty() && !requests.contains(id) && id >= 0 else {
@@ -189,6 +192,7 @@ pub fn begin_request(id : Int32, text : String) -> String {
 }
 
 ///|
+#export_name("complete")
 pub fn complete(id : Int32, serial : Int32, text : String) -> String {
   try {
     guard requests.get(id) is Some(p) && p.serial == serial else {
@@ -238,6 +242,7 @@ pub fn complete(id : Int32, serial : Int32, text : String) -> String {
 }
 
 ///|
+#export_name("take_chunk")
 pub fn take_chunk(id : Int32, offset : Int32, count : Int32) -> String {
   try {
     guard requests.get(id) is Some(p) &&
@@ -267,6 +272,7 @@ pub fn take_chunk(id : Int32, offset : Int32, count : Int32) -> String {
 }
 
 ///|
+#export_name("release")
 pub fn release(id : Int32) -> Unit {
   requests.remove(id)
 }
